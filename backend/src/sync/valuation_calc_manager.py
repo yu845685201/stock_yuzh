@@ -72,9 +72,12 @@ class ValuationCalcManager:
             else:
                 reports = reports_legacy
                 stats['financial_source'] = 'base_financial_report'
+            rows = self.compute(snapshot, reports,
+                                self.db.fetch_total_shares_asof(trade_date))
             if mode == 'shadow':
                 # §7.3 批次 C 接线第三步：影子对比——版本表口径同步计算，逐股
-                # pe/pb 差异入 stats，正式行走 legacy（差异归零后才可切 publish）
+                # pe/pb 差异入 stats，正式行走 legacy（差异归零后才可切 publish）。
+                # 必须在 legacy rows 计算之后（对比基准是正式行）
                 rows_shadow = self.compute(
                     snapshot, self.db.fetch_financial_reports_from_versions(trade_date, 8),
                     self.db.fetch_total_shares_asof(trade_date))
@@ -99,8 +102,6 @@ class ValuationCalcManager:
                     'pe_diff': diff_pe, 'pb_diff': diff_pb,
                     'publish_ready': diff_pe == 0 and diff_pb == 0,
                 }
-            rows = self.compute(snapshot, reports,
-                                self.db.fetch_total_shares_asof(trade_date))
             stats['stocks'] = len(rows)
             stats['mv_ok'] = sum(1 for r in rows if r['total_mv'] is not None)
             stats['pe_ok'] = sum(1 for r in rows if r['pe_ttm'] is not None)

@@ -96,10 +96,12 @@ def test_compute_full():
 class FakeValDB:
     """估值回填的 DB 桩：日历/快照/as-of 取数/行数/upsert 全记录"""
 
-    def __init__(self, calendar, snapshots, reports, shares, counts=None):
+    def __init__(self, calendar, snapshots, reports, shares, counts=None,
+                 version_reports=None):
         self.calendar = calendar
         self.snapshots = snapshots
         self.reports = reports
+        self.version_reports = version_reports if version_reports is not None else reports
         self.shares = shares
         self.counts = counts or {}
         self.asof_calls = []
@@ -116,6 +118,11 @@ class FakeValDB:
     def fetch_financial_reports_asof(self, t, periods=8):
         self.asof_calls.append(t)
         return self.reports
+
+    def fetch_financial_reports_from_versions(self, t, periods=8):
+        self.version_calls = getattr(self, 'version_calls', [])
+        self.version_calls.append(t)
+        return self.version_reports
 
     def fetch_total_shares_asof(self, t):
         self.shares_calls.append(t)
@@ -159,6 +166,52 @@ def test_execute_single_day_uses_asof_fetch(monkeypatch):
     assert len(db.upserted) == 1
     assert db.upserted[0]['total_mv'] == pytest.approx(1000.0)
     assert db.upserted[0]['pe_ttm'] == pytest.approx(10.0)
+
+
+def test_execute_shadow_mode_diffs_against_legacy_rows(monkeypatch):
+    """shadow 模式回归：影子对比必须在 legacy rows 计算之后（对比基准是正式行）。
+
+    20261126 线上事故：shadow 块被插在 rows 计算之前，首日上线即
+    UnboundLocalError（cannot access local variable 'rows'）整源失败。
+    """
+    _patch_report(monkeypatch)
+    # 版本表口径净利与 legacy 不同 -> 影子 pe 必有差异 -> publish_ready=False
+    version_reports = [{'ts_code': 'sz.000001', 'stat_date': '20251231',
+                        'net_profit': 98.0, 'net_assets': 250.0}]
+    db = FakeValDB(
+        calendar=['2026-09-30'],
+        snapshots={'20260930': [_snap('20260930', 'sz.000001', close=10.0, share=100.0)]},
+        reports=REPORTS, shares={}, version_reports=version_reports)
+    mgr = make_manager()
+    mgr.db = db
+    mgr.financial_report_mode = 'shadow'
+    result = mgr.execute(trade_date='20260930')
+    assert result['success'] is True
+    shadow = result['stats'].get('shadow')
+    assert shadow is not None
+    assert shadow['version_rows'] == 1
+    assert shadow['pe_diff'] == 1          # legacy pe=10 vs 影子 pe=10.204...
+    assert shadow['publish_ready'] is False
+    # 正式行仍走 legacy 口径（净利 100 -> pe 10）
+    assert len(db.upserted) == 1
+    assert db.upserted[0]['pe_ttm'] == pytest.approx(10.0)
+
+
+def test_execute_shadow_mode_publish_ready_when_identical(monkeypatch):
+    """shadow 模式：版本表与 legacy 数值一致 -> 逐股零差异 -> publish_ready=True"""
+    _patch_report(monkeypatch)
+    db = FakeValDB(
+        calendar=['2026-09-30'],
+        snapshots={'20260930': [_snap('20260930', 'sz.000001', close=10.0, share=100.0)]},
+        reports=REPORTS, shares={}, version_reports=REPORTS)
+    mgr = make_manager()
+    mgr.db = db
+    mgr.financial_report_mode = 'shadow'
+    result = mgr.execute(trade_date='20260930')
+    assert result['success'] is True
+    shadow = result['stats']['shadow']
+    assert shadow['pe_diff'] == 0 and shadow['pb_diff'] == 0
+    assert shadow['publish_ready'] is True
 
 
 def test_backfill_skips_completed_and_no_kline_days(monkeypatch):
