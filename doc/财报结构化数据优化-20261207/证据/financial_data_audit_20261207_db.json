@@ -1,0 +1,996 @@
+{
+  "financial_summary": [
+    {
+      "rows": 351577,
+      "stocks": 5666,
+      "min_period": "19881231",
+      "max_period": "20260930",
+      "min_updated": "2026-09-27 22:08:43.900265",
+      "max_updated": "2026-12-06 16:29:02.777705",
+      "disclosure_present": 118969,
+      "disclosure_before_period": 0
+    }
+  ],
+  "fields": [
+    {
+      "revenue": 350649,
+      "revenue_yoy": 351519,
+      "net_profit": 351002,
+      "net_profit_yoy": 351577,
+      "roe": 305259,
+      "gross_margin": 0,
+      "operate_cashflow": 327001,
+      "eps": 323006,
+      "net_assets": 331963,
+      "disclosure_date": 118969
+    }
+  ],
+  "by_year": [
+    {
+      "report_year": "2026",
+      "rows": 13577,
+      "stocks": 5483,
+      "disclosure_present": 13373,
+      "revenue_present": 13565,
+      "profit_present": 13577,
+      "equity_present": 13437
+    },
+    {
+      "report_year": "2025",
+      "rows": 21746,
+      "stocks": 5508,
+      "disclosure_present": 20919,
+      "revenue_present": 21724,
+      "profit_present": 21746,
+      "equity_present": 21403
+    },
+    {
+      "report_year": "2024",
+      "rows": 21716,
+      "stocks": 5538,
+      "disclosure_present": 20507,
+      "revenue_present": 21674,
+      "profit_present": 21715,
+      "equity_present": 21274
+    },
+    {
+      "report_year": "2023",
+      "rows": 21644,
+      "stocks": 5560,
+      "disclosure_present": 20340,
+      "revenue_present": 21640,
+      "profit_present": 21638,
+      "equity_present": 21199
+    },
+    {
+      "report_year": "2022",
+      "rows": 21720,
+      "stocks": 5574,
+      "disclosure_present": 19493,
+      "revenue_present": 21719,
+      "profit_present": 21706,
+      "equity_present": 20884
+    },
+    {
+      "report_year": "2021",
+      "rows": 21173,
+      "stocks": 5527,
+      "disclosure_present": 18212,
+      "revenue_present": 21172,
+      "profit_present": 21147,
+      "equity_present": 20099
+    },
+    {
+      "report_year": "2020",
+      "rows": 20221,
+      "stocks": 5530,
+      "disclosure_present": 6125,
+      "revenue_present": 20213,
+      "profit_present": 20192,
+      "equity_present": 18790
+    },
+    {
+      "report_year": "2019",
+      "rows": 18874,
+      "stocks": 5497,
+      "disclosure_present": 0,
+      "revenue_present": 18861,
+      "profit_present": 18779,
+      "equity_present": 17381
+    },
+    {
+      "report_year": "2018",
+      "rows": 17323,
+      "stocks": 5343,
+      "disclosure_present": 0,
+      "revenue_present": 17312,
+      "profit_present": 17310,
+      "equity_present": 16601
+    },
+    {
+      "report_year": "2017",
+      "rows": 16669,
+      "stocks": 5062,
+      "disclosure_present": 0,
+      "revenue_present": 16663,
+      "profit_present": 16661,
+      "equity_present": 15869
+    },
+    {
+      "report_year": "2016",
+      "rows": 15791,
+      "stocks": 4722,
+      "disclosure_present": 0,
+      "revenue_present": 15777,
+      "profit_present": 15781,
+      "equity_present": 14457
+    },
+    {
+      "report_year": "2015",
+      "rows": 14419,
+      "stocks": 4457,
+      "disclosure_present": 0,
+      "revenue_present": 14388,
+      "profit_present": 14406,
+      "equity_present": 13419
+    }
+  ],
+  "by_period": [
+    {
+      "stat_date": "20260930",
+      "rows": 2736,
+      "disclosure_present": 2732,
+      "revenue_present": 2736,
+      "profit_present": 2736,
+      "equity_present": 2712
+    },
+    {
+      "stat_date": "20260630",
+      "rows": 5480,
+      "disclosure_present": 5322,
+      "revenue_present": 5480,
+      "profit_present": 5480,
+      "equity_present": 5414
+    },
+    {
+      "stat_date": "20260331",
+      "rows": 5361,
+      "disclosure_present": 5319,
+      "revenue_present": 5349,
+      "profit_present": 5361,
+      "equity_present": 5311
+    },
+    {
+      "stat_date": "20251231",
+      "rows": 5489,
+      "disclosure_present": 5251,
+      "revenue_present": 5489,
+      "profit_present": 5489,
+      "equity_present": 5422
+    },
+    {
+      "stat_date": "20250930",
+      "rows": 5363,
+      "disclosure_present": 5253,
+      "revenue_present": 5353,
+      "profit_present": 5363,
+      "equity_present": 5292
+    },
+    {
+      "stat_date": "20250630",
+      "rows": 5507,
+      "disclosure_present": 5244,
+      "revenue_present": 5507,
+      "profit_present": 5507,
+      "equity_present": 5431
+    },
+    {
+      "stat_date": "20250331",
+      "rows": 5387,
+      "disclosure_present": 5171,
+      "revenue_present": 5375,
+      "profit_present": 5387,
+      "equity_present": 5258
+    },
+    {
+      "stat_date": "20241231",
+      "rows": 5512,
+      "disclosure_present": 5146,
+      "revenue_present": 5511,
+      "profit_present": 5511,
+      "equity_present": 5440
+    }
+  ],
+  "versions": [
+    {
+      "source": "announcement",
+      "report_kind": "formal",
+      "rows": 2908,
+      "stocks": 2879,
+      "periods": 3,
+      "min_period": "20251231",
+      "max_period": "20260930",
+      "profit_present": 0,
+      "revenue_present": 0,
+      "equity_present": 0,
+      "published_present": 2908,
+      "first_observed": "2026-10-27 00:00:00+08:00",
+      "last_observed": "2026-12-01 00:00:00+08:00",
+      "updated": "2026-12-06 16:27:19.788378"
+    },
+    {
+      "source": "announcement",
+      "report_kind": "revised",
+      "rows": 29,
+      "stocks": 22,
+      "periods": 8,
+      "min_period": "20211231",
+      "max_period": "20260930",
+      "profit_present": 0,
+      "revenue_present": 0,
+      "equity_present": 0,
+      "published_present": 29,
+      "first_observed": "2026-10-28 00:00:00+08:00",
+      "last_observed": "2026-12-04 00:00:00+08:00",
+      "updated": "2026-12-06 16:27:19.788378"
+    },
+    {
+      "source": "tdx_gpcw",
+      "report_kind": "quarterly_pack",
+      "rows": 203367,
+      "stocks": 5581,
+      "periods": 95,
+      "min_period": "19911231",
+      "max_period": "20260930",
+      "profit_present": 203367,
+      "revenue_present": 203367,
+      "equity_present": 203367,
+      "published_present": 0,
+      "first_observed": "2026-11-26 14:38:31.661138+08:00",
+      "last_observed": "2026-11-26 14:40:16.189527+08:00",
+      "updated": "2026-11-26 14:40:18.210807"
+    }
+  ],
+  "disclosure": [
+    {
+      "rows": 50636,
+      "stocks": 2407,
+      "min_period": "20210331",
+      "max_period": "20260930",
+      "actual_present": 50501,
+      "updated": "2026-12-06 16:26:40.843875"
+    }
+  ],
+  "announcement": [
+    {
+      "ann_type": "业绩快报",
+      "rows": 11,
+      "stocks": 11,
+      "earliest": "20261009",
+      "latest": "20261021"
+    },
+    {
+      "ann_type": "定期报告",
+      "rows": 129964,
+      "stocks": 6061,
+      "earliest": "20210104",
+      "latest": "20261204"
+    }
+  ],
+  "fundamentals": [
+    {
+      "rows": 135834,
+      "stocks": 5921,
+      "min_period": "19901210",
+      "max_period": "20261119",
+      "shares_present": 135832,
+      "disclosure_present": 135834
+    }
+  ],
+  "other_tables": [
+    {
+      "table_name": "base_stock_float_shares"
+    },
+    {
+      "table_name": "base_stock_info"
+    },
+    {
+      "table_name": "his_kline_day_bak_refetch_20260920"
+    },
+    {
+      "table_name": "his_kline_day_bak_refetch_20260923"
+    },
+    {
+      "table_name": "lhb_stock_daily"
+    },
+    {
+      "table_name": "stock_action_event_version"
+    },
+    {
+      "table_name": "stock_valuation_daily"
+    }
+  ],
+  "stock_info_columns": [
+    {
+      "column_name": "id"
+    },
+    {
+      "column_name": "ts_code"
+    },
+    {
+      "column_name": "stock_code"
+    },
+    {
+      "column_name": "stock_name"
+    },
+    {
+      "column_name": "cnspell"
+    },
+    {
+      "column_name": "market_code"
+    },
+    {
+      "column_name": "market_name"
+    },
+    {
+      "column_name": "exchange_code"
+    },
+    {
+      "column_name": "sector_code"
+    },
+    {
+      "column_name": "sector_name"
+    },
+    {
+      "column_name": "industry_code"
+    },
+    {
+      "column_name": "industry_name"
+    },
+    {
+      "column_name": "list_status"
+    },
+    {
+      "column_name": "list_date"
+    },
+    {
+      "column_name": "delist_date"
+    },
+    {
+      "column_name": "create_time"
+    },
+    {
+      "column_name": "update_time"
+    },
+    {
+      "column_name": "type"
+    }
+  ],
+  "code_samples": [
+    {
+      "ts_code": "sz.000011",
+      "stat_date": "20240331"
+    },
+    {
+      "ts_code": "sz.000011",
+      "stat_date": "20230331"
+    },
+    {
+      "ts_code": "sz.000012",
+      "stat_date": "20260331"
+    }
+  ],
+  "bad_periods": [
+    {
+      "stat_date": "20240831",
+      "rows": 1
+    },
+    {
+      "stat_date": "20240531",
+      "rows": 1
+    },
+    {
+      "stat_date": "20230831",
+      "rows": 1
+    },
+    {
+      "stat_date": "20230731",
+      "rows": 1
+    },
+    {
+      "stat_date": "20221130",
+      "rows": 1
+    },
+    {
+      "stat_date": "20220831",
+      "rows": 1
+    },
+    {
+      "stat_date": "20220731",
+      "rows": 1
+    },
+    {
+      "stat_date": "20211031",
+      "rows": 1
+    },
+    {
+      "stat_date": "20210731",
+      "rows": 1
+    },
+    {
+      "stat_date": "20201031",
+      "rows": 1
+    },
+    {
+      "stat_date": "20200430",
+      "rows": 1
+    },
+    {
+      "stat_date": "20180131",
+      "rows": 1
+    },
+    {
+      "stat_date": "20171130",
+      "rows": 1
+    },
+    {
+      "stat_date": "20170531",
+      "rows": 1
+    },
+    {
+      "stat_date": "20170430",
+      "rows": 3
+    },
+    {
+      "stat_date": "20170228",
+      "rows": 1
+    },
+    {
+      "stat_date": "20161031",
+      "rows": 3
+    },
+    {
+      "stat_date": "20160831",
+      "rows": 4
+    },
+    {
+      "stat_date": "20160731",
+      "rows": 7
+    },
+    {
+      "stat_date": "20160531",
+      "rows": 6
+    }
+  ],
+  "duplicates": [
+    {
+      "duplicate_keys": 0
+    }
+  ],
+  "updated_recent": [
+    {
+      "stat_date": "20251231",
+      "rows": 5489,
+      "updated_since_oct": 2745,
+      "updated_since_nov": 1267
+    },
+    {
+      "stat_date": "20260331",
+      "rows": 5361,
+      "updated_since_oct": 2745,
+      "updated_since_nov": 1267
+    },
+    {
+      "stat_date": "20260630",
+      "rows": 5480,
+      "updated_since_oct": 2745,
+      "updated_since_nov": 1267
+    },
+    {
+      "stat_date": "20260930",
+      "rows": 2736,
+      "updated_since_oct": 2736,
+      "updated_since_nov": 1267
+    }
+  ],
+  "gpcw_latest_periods": [
+    {
+      "stat_date": "20260930",
+      "rows": 5576,
+      "revenue_present": 5576,
+      "profit_present": 5576,
+      "gross_margin_present": 5576
+    },
+    {
+      "stat_date": "20260630",
+      "rows": 5564,
+      "revenue_present": 5564,
+      "profit_present": 5564,
+      "gross_margin_present": 5564
+    },
+    {
+      "stat_date": "20260331",
+      "rows": 5516,
+      "revenue_present": 5516,
+      "profit_present": 5516,
+      "gross_margin_present": 5516
+    },
+    {
+      "stat_date": "20250930",
+      "rows": 5450,
+      "revenue_present": 5450,
+      "profit_present": 5450,
+      "gross_margin_present": 5450
+    },
+    {
+      "stat_date": "20250630",
+      "rows": 5543,
+      "revenue_present": 5543,
+      "profit_present": 5543,
+      "gross_margin_present": 5543
+    },
+    {
+      "stat_date": "20250331",
+      "rows": 5392,
+      "revenue_present": 5392,
+      "profit_present": 5392,
+      "gross_margin_present": 5392
+    }
+  ],
+  "cross_sources": [
+    {
+      "stat_date": "20260930",
+      "matched": 2732,
+      "profit_comparable": 2732,
+      "profit_diff_gt1pct": 1,
+      "revenue_diff_gt1pct": 0,
+      "equity_diff_gt1pct": 278,
+      "cf_diff_gt1pct": 874
+    },
+    {
+      "stat_date": "20260630",
+      "matched": 5319,
+      "profit_comparable": 5319,
+      "profit_diff_gt1pct": 4,
+      "revenue_diff_gt1pct": 4,
+      "equity_diff_gt1pct": 628,
+      "cf_diff_gt1pct": 2241
+    },
+    {
+      "stat_date": "20260331",
+      "matched": 5297,
+      "profit_comparable": 5297,
+      "profit_diff_gt1pct": 4,
+      "revenue_diff_gt1pct": 4,
+      "equity_diff_gt1pct": 1078,
+      "cf_diff_gt1pct": 3051
+    },
+    {
+      "stat_date": "20250930",
+      "matched": 5255,
+      "profit_comparable": 5255,
+      "profit_diff_gt1pct": 47,
+      "revenue_diff_gt1pct": 46,
+      "equity_diff_gt1pct": 1341,
+      "cf_diff_gt1pct": 2471
+    },
+    {
+      "stat_date": "20250630",
+      "matched": 5305,
+      "profit_comparable": 5305,
+      "profit_diff_gt1pct": 1,
+      "revenue_diff_gt1pct": 1,
+      "equity_diff_gt1pct": 1568,
+      "cf_diff_gt1pct": 2998
+    },
+    {
+      "stat_date": "20250331",
+      "matched": 5208,
+      "profit_comparable": 5208,
+      "profit_diff_gt1pct": 5,
+      "revenue_diff_gt1pct": 6,
+      "equity_diff_gt1pct": 1741,
+      "cf_diff_gt1pct": 3479
+    }
+  ],
+  "stock_scope": [
+    {
+      "market_code": "sz",
+      "market_name": "深圳证券交易所",
+      "exchange_code": "SZSE",
+      "type": 1,
+      "list_status": "L",
+      "rows": 2909,
+      "min_list": "19910129",
+      "max_list": "20261103"
+    },
+    {
+      "market_code": "sh",
+      "market_name": "上海证券交易所",
+      "exchange_code": "SSE",
+      "type": 1,
+      "list_status": "L",
+      "rows": 2320,
+      "min_list": "19901219",
+      "max_list": "20261202"
+    },
+    {
+      "market_code": "sh",
+      "market_name": "上海证券交易所",
+      "exchange_code": "SSE",
+      "type": 5,
+      "list_status": "L",
+      "rows": 951,
+      "min_list": "20050223",
+      "max_list": "20261016"
+    },
+    {
+      "market_code": "sz",
+      "market_name": "深圳证券交易所",
+      "exchange_code": "SZSE",
+      "type": 5,
+      "list_status": "L",
+      "rows": 767,
+      "min_list": "20060424",
+      "max_list": "20261023"
+    },
+    {
+      "market_code": "bj",
+      "market_name": "北京证券交易所",
+      "exchange_code": "BSE",
+      "type": 1,
+      "list_status": "L",
+      "rows": 608,
+      "min_list": "20200727",
+      "max_list": "20260909"
+    },
+    {
+      "market_code": "sz",
+      "market_name": "深圳证券交易所",
+      "exchange_code": "SZSE",
+      "type": 4,
+      "list_status": "D",
+      "rows": 435,
+      "min_list": "19930210",
+      "max_list": "20260309"
+    },
+    {
+      "market_code": "sh",
+      "market_name": "上海证券交易所",
+      "exchange_code": "SSE",
+      "type": 4,
+      "list_status": "D",
+      "rows": 392,
+      "min_list": "19980902",
+      "max_list": "20251022"
+    },
+    {
+      "market_code": "sz",
+      "market_name": "深圳证券交易所",
+      "exchange_code": "SZSE",
+      "type": 2,
+      "list_status": "L",
+      "rows": 341,
+      "min_list": "19910404",
+      "max_list": "20150831"
+    },
+    {
+      "market_code": "sh",
+      "market_name": "上海证券交易所",
+      "exchange_code": "SSE",
+      "type": 2,
+      "list_status": "L",
+      "rows": 222,
+      "min_list": "19910715",
+      "max_list": "20151029"
+    },
+    {
+      "market_code": "sz",
+      "market_name": "深圳证券交易所",
+      "exchange_code": "SZSE",
+      "type": 1,
+      "list_status": "D",
+      "rows": 191,
+      "min_list": "19901210",
+      "max_list": "20191029"
+    },
+    {
+      "market_code": "sz",
+      "market_name": "深圳证券交易所",
+      "exchange_code": "SZSE",
+      "type": 4,
+      "list_status": "L",
+      "rows": 162,
+      "min_list": "20180904",
+      "max_list": "20261021"
+    },
+    {
+      "market_code": "sh",
+      "market_name": "上海证券交易所",
+      "exchange_code": "SSE",
+      "type": 4,
+      "list_status": "L",
+      "rows": 155,
+      "min_list": "20200430",
+      "max_list": "20261027"
+    },
+    {
+      "market_code": "sh",
+      "market_name": "上海证券交易所",
+      "exchange_code": "SSE",
+      "type": 1,
+      "list_status": "D",
+      "rows": 149,
+      "min_list": "19901219",
+      "max_list": "20230201"
+    },
+    {
+      "market_code": "sz",
+      "market_name": "深圳证券交易所",
+      "exchange_code": "SZSE",
+      "type": 2,
+      "list_status": "D",
+      "rows": 26,
+      "min_list": "20000703",
+      "max_list": "20131205"
+    },
+    {
+      "market_code": "sh",
+      "market_name": "上海证券交易所",
+      "exchange_code": "SSE",
+      "type": 2,
+      "list_status": "D",
+      "rows": 7,
+      "min_list": "20110104",
+      "max_list": "20140218"
+    }
+  ],
+  "q3_scope": [
+    {
+      "gpcw_q3": 5576,
+      "in_main": 2732,
+      "missing_main": 2844
+    }
+  ],
+  "q3_missing_examples": [
+    {
+      "ts_code": "bj.920000",
+      "stock_name": "安徽凤凰",
+      "list_date": "20201223",
+      "latest_main": "20260630"
+    },
+    {
+      "ts_code": "bj.920025",
+      "stock_name": "凯达重工",
+      "list_date": null,
+      "latest_main": "20260630"
+    },
+    {
+      "ts_code": "bj.920038",
+      "stock_name": "森合高科",
+      "list_date": "20260805",
+      "latest_main": "20260630"
+    },
+    {
+      "ts_code": "bj.920047",
+      "stock_name": "诺思兰德",
+      "list_date": "20201124",
+      "latest_main": "20260630"
+    },
+    {
+      "ts_code": "bj.920050",
+      "stock_name": "爱伦医疗",
+      "list_date": "20260121",
+      "latest_main": "20260630"
+    },
+    {
+      "ts_code": "bj.920078",
+      "stock_name": "族兴新材",
+      "list_date": "20260318",
+      "latest_main": "20260630"
+    },
+    {
+      "ts_code": "bj.920079",
+      "stock_name": "乔路铭",
+      "list_date": "20260722",
+      "latest_main": "20260630"
+    },
+    {
+      "ts_code": "bj.920111",
+      "stock_name": "聚星科技",
+      "list_date": "20241111",
+      "latest_main": "20260630"
+    },
+    {
+      "ts_code": "bj.920125",
+      "stock_name": "鸿仕达",
+      "list_date": "20260424",
+      "latest_main": "20260630"
+    },
+    {
+      "ts_code": "bj.920162",
+      "stock_name": "莫森泰克",
+      "list_date": null,
+      "latest_main": "20260630"
+    },
+    {
+      "ts_code": "bj.920212",
+      "stock_name": "智新电子",
+      "list_date": "20210608",
+      "latest_main": "20260630"
+    },
+    {
+      "ts_code": "bj.920263",
+      "stock_name": "中航泰达",
+      "list_date": "20200727",
+      "latest_main": "20260630"
+    }
+  ],
+  "correct_code_format": [
+    {
+      "invalid_code": 0
+    }
+  ],
+  "common_H1_compare": [
+    {
+      "matched": 5319,
+      "revenue_comparable": 5319,
+      "revenue_diff_gt1pct": 4,
+      "net_profit_comparable": 5319,
+      "net_profit_diff_gt1pct": 4,
+      "net_assets_comparable": 5278,
+      "net_assets_diff_gt1pct": 628,
+      "operate_cashflow_comparable": 5278,
+      "operate_cashflow_diff_gt1pct": 2241
+    }
+  ],
+  "common_H1_largest_diff": [
+    {
+      "ts_code": "sh.688110",
+      "ths_equity": "6184390716.4000",
+      "gpcw_equity": "4156510720.0000",
+      "ths_cf": "848708938.7400",
+      "gpcw_cf": "572489152.0000"
+    },
+    {
+      "ts_code": "sh.688808",
+      "ths_equity": "5014240110.0000",
+      "gpcw_equity": "3387672576.0000",
+      "ths_cf": "811395217.8000",
+      "gpcw_cf": "548469376.0000"
+    },
+    {
+      "ts_code": "sh.603093",
+      "ths_equity": "8440115037.0300",
+      "gpcw_equity": "5837722112.0000",
+      "ths_cf": "7827609763.7400",
+      "gpcw_cf": "5413135872.0000"
+    },
+    {
+      "ts_code": "sh.688809",
+      "ths_equity": "5827836657.5100",
+      "gpcw_equity": "4163021824.0000",
+      "ths_cf": "299281994.5500",
+      "gpcw_cf": "213389840.0000"
+    },
+    {
+      "ts_code": "sh.600262",
+      "ths_equity": "2615620000.0000",
+      "gpcw_equity": "1868643584.0000",
+      "ths_cf": "1413720000.0000",
+      "gpcw_cf": "1010534464.0000"
+    }
+  ],
+  "pdf_structured_comparison": {
+    "by_period": [
+      {
+        "period": "2024_04",
+        "structured": 5512,
+        "pdf": 5578,
+        "both": 5140,
+        "structured_only": 372,
+        "pdf_only": 438
+      },
+      {
+        "period": "2025_01",
+        "structured": 5387,
+        "pdf": 5652,
+        "both": 5213,
+        "structured_only": 174,
+        "pdf_only": 439
+      },
+      {
+        "period": "2025_02",
+        "structured": 5507,
+        "pdf": 5655,
+        "both": 5213,
+        "structured_only": 294,
+        "pdf_only": 442
+      },
+      {
+        "period": "2025_03",
+        "structured": 5363,
+        "pdf": 5674,
+        "both": 5228,
+        "structured_only": 135,
+        "pdf_only": 446
+      },
+      {
+        "period": "2025_04",
+        "structured": 5489,
+        "pdf": 5677,
+        "both": 5215,
+        "structured_only": 274,
+        "pdf_only": 462
+      },
+      {
+        "period": "2026_01",
+        "structured": 5361,
+        "pdf": 5739,
+        "both": 5267,
+        "structured_only": 94,
+        "pdf_only": 472
+      },
+      {
+        "period": "2026_02",
+        "structured": 5480,
+        "pdf": 5772,
+        "both": 5286,
+        "structured_only": 194,
+        "pdf_only": 486
+      },
+      {
+        "period": "2026_03",
+        "structured": 2736,
+        "pdf": 0,
+        "both": 0,
+        "structured_only": 2736,
+        "pdf_only": 0
+      }
+    ],
+    "window": "2017Q1~2026H1",
+    "structured": 191909,
+    "pdf": 174466,
+    "both": 167429,
+    "structured_only": 24480,
+    "pdf_only": 7037
+  },
+  "audit_metadata": {
+    "checked_at": "2026-12-07 Asia/Shanghai",
+    "database": "stock_analysis_uat",
+    "method": "只读SQL；PDF实物按股票6位码+报告期去重；非全市场应披露清单验收",
+    "threshold": "跨结构化源差异超过max(对照值绝对值×1%,10000元)，仅说明不一致，不等同错误率"
+  },
+  "field_completeness_pct": {
+    "revenue": 99.74,
+    "revenue_yoy": 99.98,
+    "net_profit": 99.84,
+    "net_profit_yoy": 100.0,
+    "roe": 86.83,
+    "gross_margin": 0.0,
+    "operate_cashflow": 93.01,
+    "eps": 91.87,
+    "net_assets": 94.42,
+    "disclosure_date": 33.84
+  },
+  "q3_coverage_by_market": [
+    {
+      "market": "bj",
+      "gpcw": 353,
+      "in_main": 82,
+      "missing_main": 271
+    },
+    {
+      "market": "sh",
+      "gpcw": 2318,
+      "in_main": 1712,
+      "missing_main": 606
+    },
+    {
+      "market": "sz",
+      "gpcw": 2905,
+      "in_main": 938,
+      "missing_main": 1967
+    }
+  ]
+}

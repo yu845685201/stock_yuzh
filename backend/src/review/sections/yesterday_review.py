@@ -72,7 +72,12 @@ def _scenario_blocks(sc: Dict[str, Any]) -> List[Dict[str, Any]]:
         text += f"——{sc['scenario_reason']}"
     if sc.get('expectation'):
         open_gap = (f"{sc['open_gap']:+.2f}%" if sc.get('open_gap') is not None else '—')
-        text += (f"（预期{sc['expectation']}）；今日上证开盘 {open_gap} —— "
+        strip_bit = ''
+        if sc.get('open_gap_stripped') is not None:
+            diff_txt = (f"，差 {sc['open_gap_diff_pp']:+.2f}pp"
+                        if sc.get('open_gap_diff_pp') is not None else '')
+            strip_bit = f"（剔科创沪主板 {sc['open_gap_stripped']:+.2f}%{diff_txt}）"
+        text += (f"（预期{sc['expectation']}）；今日上证开盘 {open_gap}{strip_bit} —— "
                  f"{sc['expectation']}预期{sc.get('fulfilled') or '数据不足'}")
     blocks.append({'type': 'para', 'text': text})
     return blocks

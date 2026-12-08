@@ -35,6 +35,8 @@ GET/POST 均返回挑战页；新浪债券接口已下线）——本版不采�
 
 from __future__ import annotations
 
+import calendar
+import json
 import logging
 import time
 from typing import Any, Dict, List, Optional
@@ -45,7 +47,15 @@ logger = logging.getLogger(__name__)
 
 EM_DATACENTER_URL = 'https://datacenter-web.eastmoney.com/api/data/v1/get'
 JIN10_CDN_SHIBOR = 'https://cdn.jin10.com/data_center/reports/il_1.json'
+CHINAMONEY_SHIBOR_URL = 'https://www.chinamoney.com.cn/r/cms/www/chinamoney/data/shibor/shibor.json'
 JIN10_REPORTS_URL = 'https://datacenter-api.jin10.com/reports/list_v2'
+# T-07：国家统计局公开月度 JSON API（hgyd），替代滞后 15 个月的金十免费 tier（M2_YOY / PPI_YOY）
+NBS_EASYQUERY_URL = 'https://data.stats.gov.cn/easyquery.htm'
+#: 国家统计局指标映射：code -> (zb_code, 变换方式: raw=直接同比 / minus100=上年同月=100 减 100)
+NBS_INDICATORS: Dict[str, tuple] = {
+    'M2_YOY': ('A0D0102', 'raw'),
+    'PPI_YOY': ('A01080101', 'minus100'),
+}
 #: 东财 LPR 报表 token（页面公开 token，实测 2026-10-23 可用）
 _EM_TOKEN = '894050c76af8597a853f5b408b759f5d'
 #: 金十 reports/list_v2 必需头（实测）
@@ -95,6 +105,8 @@ class MacroSource(HttpCollectorBase):
             config, source_name='macro',
             interval_seconds=float(macro_cfg.get('interval_seconds', 1.5)),
             referer='https://data.eastmoney.com/')
+        # 单次会话多指标共享缓存（LPR 2 档 / PMI 2 档 / SHIBOR 8 档各只发一次 HTTP）
+        self._cache: Dict[str, List[Dict[str, Any]]] = {}
 
     # ---------- 东财 datacenter 通用 ----------
 
@@ -124,6 +136,8 @@ class MacroSource(HttpCollectorBase):
     # ---------- 指标族拉取（返回 [{indicator_code, trade_date, value}]） ----------
 
     def fetch_lpr(self) -> List[Dict[str, Any]]:
+        if 'lpr' in self._cache:
+            return list(self._cache['lpr'])
         rows = self._em_fetch('RPTA_WEB_RATE', sort_columns='TRADE_DATE')
         out = []
         for r in rows:
@@ -134,9 +148,12 @@ class MacroSource(HttpCollectorBase):
                 v = _num(r.get(col))
                 if v is not None:
                     out.append({'indicator_code': code, 'trade_date': d, 'value': v})
-        return out
+        self._cache['lpr'] = out
+        return list(out)
 
     def fetch_pmi(self) -> List[Dict[str, Any]]:
+        if 'pmi' in self._cache:
+            return list(self._cache['pmi'])
         rows = self._em_fetch('RPT_ECONOMY_PMI')
         out = []
         for r in rows:
@@ -147,7 +164,8 @@ class MacroSource(HttpCollectorBase):
                 v = _num(r.get(col))
                 if v is not None:
                     out.append({'indicator_code': code, 'trade_date': d, 'value': v})
-        return out
+        self._cache['pmi'] = out
+        return list(out)
 
     def fetch_money_supply(self) -> List[Dict[str, Any]]:
         """东财货币供应（RPT_ECONOMY_CURRENCY_SUPPLY；CURRENCY_SAME=货币 M1 同比）。
@@ -176,34 +194,69 @@ class MacroSource(HttpCollectorBase):
                             'trade_date': d, 'value': v})
         return out
 
-    def fetch_shibor(self, tenor: Optional[str] = None) -> List[Dict[str, Any]]:
-        """金十 CDN SHIBOR（values: {date: {tenor: [定价, 涨跌幅]}}）。
+    def fetch_chinamoney_shibor(self) -> List[Dict[str, Any]]:
+        """中国外汇交易中心官网（chinamoney.com.cn）最新 SHIBOR 官方发布（全 8 档）。
 
-        ``tenor`` 指定档位（'ON'/'1W'/.../None=全档）；单指标拉取传对应档位，
-        避免一次拉全档重复入库（统计虚胖）。"""
+        弥补金十 CDN il_1.json 偶发停更（实测停在 2026-11-13），确保日频 SHIBOR 实时跟进。
+        """
         try:
-            j = self.get_json(JIN10_CDN_SHIBOR,
-                              headers={'Referer': 'https://www.jin10.com/'})
+            j = self.get_json(
+                CHINAMONEY_SHIBOR_URL,
+                headers={'Referer': 'https://www.chinamoney.com.cn/chinese/bkshibor/'})
         except Exception as e:
-            logger.warning('SHIBOR 请求失败: %r', e)
+            logger.warning('中国货币网 SHIBOR 请求失败（将回退金十历史源）: %r', e)
             return []
-        values = (j or {}).get('values') if isinstance(j, dict) else None
-        if not values:
+        if not isinstance(j, dict):
             return []
-        want = f'SHIBOR_{tenor}' if tenor else None
-        out = []
-        for date_str, tenors in values.items():
-            d = str(date_str).replace('-', '')
-            for t, pair in (tenors or {}).items():
-                code = f'SHIBOR_{t.replace("/", "")}'
-                if code not in INDICATOR_META:
-                    continue
-                if want and code != want:
-                    continue
-                v = _num((pair or [None])[0] if isinstance(pair, list) else pair)
-                if v is not None:
-                    out.append({'indicator_code': code, 'trade_date': d, 'value': v})
+        show_date = str((j.get('data') or {}).get('showDateCN') or '')[:10].replace('-', '')
+        if len(show_date) != 8 or not show_date.isdigit():
+            return []
+        out: List[Dict[str, Any]] = []
+        for rec in j.get('records') or []:
+            if not isinstance(rec, dict):
+                continue
+            term = str(rec.get('termCode') or '').strip().replace('/', '')
+            code = f'SHIBOR_{term}'
+            if code not in INDICATOR_META:
+                continue
+            v = _num(rec.get('shibor'))
+            if v is not None:
+                out.append({'indicator_code': code, 'trade_date': show_date, 'value': v})
         return out
+
+    def fetch_shibor(self, tenor: Optional[str] = None) -> List[Dict[str, Any]]:
+        """SHIBOR 全档位：金十 CDN 历史序列 + 中国外汇交易中心官网当日官方值合并去重。
+
+        单次会话缓存合并结果，避免 8 个档位重复发 8 次请求；传 ``tenor`` 时按档位过滤。
+        """
+        if 'shibor_all' not in self._cache:
+            merged: Dict[tuple, Dict[str, Any]] = {}
+            try:
+                j = self.get_json(JIN10_CDN_SHIBOR,
+                                  headers={'Referer': 'https://www.jin10.com/'})
+                values = (j or {}).get('values') if isinstance(j, dict) else None
+                for date_str, tenors in (values or {}).items():
+                    d = str(date_str).replace('-', '')
+                    for t, pair in (tenors or {}).items():
+                        code = f'SHIBOR_{t.replace("/", "")}'
+                        if code not in INDICATOR_META:
+                            continue
+                        v = _num((pair or [None])[0] if isinstance(pair, list) else pair)
+                        if v is not None:
+                            merged[(code, d)] = {
+                                'indicator_code': code, 'trade_date': d, 'value': v}
+            except Exception as e:
+                logger.warning('金十 SHIBOR 历史请求失败: %r', e)
+            # 官方中国货币网当日最新值覆盖/追加（同日以官方源为准）
+            for row in self.fetch_chinamoney_shibor():
+                merged[(row['indicator_code'], row['trade_date'])] = row
+            self._cache['shibor_all'] = list(merged.values())
+
+        all_rows = self._cache['shibor_all']
+        if not tenor:
+            return list(all_rows)
+        want = f'SHIBOR_{tenor}'
+        return [r for r in all_rows if r['indicator_code'] == want]
 
     def fetch_cpi(self) -> List[Dict[str, Any]]:
         """东财 CPI（RPT_ECONOMY_CPI；NATIONAL_SAME=全国当月同比，全量历史）"""
@@ -218,18 +271,9 @@ class MacroSource(HttpCollectorBase):
         return out
 
     def fetch_jin10_indicator(self, code: str) -> List[Dict[str, Any]]:
-        """金十 reports/list_v2（CPI/PPI 年率；values: [[日期,今值,预测,前值]]）"""
+        """金十 reports/list_v2（PPI/M2 年率；values: [[日期,今值,预测,前值]]）"""
         attr_id = JIN10_ATTR.get(code)
         if attr_id is None:
-            return []
-        try:
-            j = self.get_json(JIN10_REPORTS_URL,
-                              params={'max_date': '', 'category': 'ec',
-                                      'attr_id': str(attr_id), '_': str(_now_ms())},
-                              headers=dict(_JIN10_HEADERS,
-                                           Referer='https://datacenter.jin10.com/'))
-        except Exception as e:
-            logger.warning('金十 %s 请求失败: %r', code, e)
             return []
         out: List[Dict[str, Any]] = []
         max_date = ''
@@ -272,6 +316,85 @@ class MacroSource(HttpCollectorBase):
             max_date = nxt
         return out
 
+    # ---------- 国家统计局 hgyd 公开接口（T-07：M2_YOY / PPI_YOY 主源） ----------
+
+    def fetch_nbs_indicator(self, code: str, last_n: int = 36) -> List[Dict[str, Any]]:
+        """国家统计局月度数据库（data.stats.gov.cn/easyquery.htm, dbcode=hgyd）。
+
+        M2_YOY (A0D0102)：货币和准货币(M2)供应量同比增长(%)；
+        PPI_YOY (A01080101)：工业生产者出厂价格指数(上年同月=100) 减 100 得同比(%)。
+        请求失败或解析为空返回 []（调用方自动降级回金十源）。
+        """
+        meta = NBS_INDICATORS.get(code)
+        if not meta:
+            return []
+        zb_code, transform = meta
+        params = {
+            'm': 'QueryData',
+            'dbcode': 'hgyd',
+            'rowcode': 'zb',
+            'colcode': 'sj',
+            'wds': '[]',
+            'dfwds': json.dumps([
+                {'wdcode': 'zb', 'valuecode': zb_code},
+                {'wdcode': 'sj', 'valuecode': f'LAST{int(last_n)}'},
+            ], separators=(',', ':')),
+            'k1': str(_now_ms()),
+        }
+        try:
+            j = self.get_json(
+                NBS_EASYQUERY_URL,
+                params=params,
+                headers={'Referer': 'https://data.stats.gov.cn/easyquery.htm?cn=A01'},
+            )
+        except Exception as e:
+            logger.warning('国家统计局 %s(%s) 请求失败（将回退金十源）: %r', code, zb_code, e)
+            return []
+        return self.parse_nbs_response(j, code, transform=transform)
+
+    @staticmethod
+    def parse_nbs_response(payload: Any, code: str,
+                           transform: str = 'raw') -> List[Dict[str, Any]]:
+        """解析国家统计局 easyquery JSON → [{indicator_code, trade_date, value, source}]。"""
+        if not isinstance(payload, dict):
+            return []
+        rd = payload.get('returndata') or {}
+        nodes = rd.get('datanodes') or []
+        out: List[Dict[str, Any]] = []
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            data_obj = node.get('data') or {}
+            if not data_obj.get('hasdata'):
+                continue
+            val = _num(data_obj.get('data'))
+            if val is None:
+                continue
+            sj = None
+            for wd in node.get('wds') or []:
+                if isinstance(wd, dict) and wd.get('wdcode') == 'sj':
+                    sj = str(wd.get('valuecode') or '').strip()
+                    break
+            if not sj or len(sj) != 6 or not sj.isdigit():
+                continue
+            year, month = int(sj[:4]), int(sj[4:6])
+            if not (1 <= month <= 12):
+                continue
+            last_day = calendar.monthrange(year, month)[1]
+            trade_date = f'{year:04d}{month:02d}{last_day:02d}'
+            if transform == 'minus100':
+                val = round(val - 100.0, 2)
+            else:
+                val = round(val, 4)
+            out.append({
+                'indicator_code': code,
+                'trade_date': trade_date,
+                'value': val,
+                'source': 'nbs_hgyd',
+            })
+        out.sort(key=lambda r: r['trade_date'])
+        return out
+
     # ---------- 汇总入口 ----------
 
     def fetch_indicator(self, code: str) -> List[Dict[str, Any]]:
@@ -284,7 +407,11 @@ class MacroSource(HttpCollectorBase):
             return self.fetch_pmi()
         if code == 'M1_YOY':
             return self.fetch_money_supply()
-        if code == 'M2_YOY':
+        if code in NBS_INDICATORS:
+            rows = self.fetch_nbs_indicator(code)
+            if rows:
+                return rows
+            logger.warning('国家统计局 %s 无返回，降级回金十源（注意免费 tier 可能滞后）', code)
             return self.fetch_jin10_indicator(code)
         if code == 'SOCIAL_FINANCING':
             return self.fetch_social_financing()

@@ -93,6 +93,8 @@ def run_chain(ctx, chain_name, modules_option, as_of, lookback, missing_day_mode
     click.echo(f"分析链: {chain.chain}")
     if chain.description:
         click.echo(f"说明: {chain.description}")
+    if chain.pre_nodes:
+        click.echo(f"前置节点: {', '.join(s.name_en for s in chain.pre_nodes)}")
     click.echo(f"模块: {', '.join(s.name_en for s in chain.modules)}")
     click.echo(f"分析窗口: {effective}"
                + ("" if options.lookback is None else "（CLI 覆盖）"))
@@ -110,6 +112,11 @@ def run_chain(ctx, chain_name, modules_option, as_of, lookback, missing_day_mode
 
     click.echo("\n✓ 分析链执行完成")
     click.echo(f"  - 锚定日: {result.as_of}")
+    for pn in result.pre_nodes or []:
+        st_txt = "成功" if pn.get("success") else f"失败({'; '.join(pn.get('errors') or [])})"
+        extra = (f"写入 {pn.get('rows', 0)} 行，最新 {pn.get('last_date')} "
+                 f"收盘 {pn.get('last_close')} ({pn.get('last_change_rate')}%)") if pn.get("last_date") else f"写入 {pn.get('rows', 0)} 行"
+        click.echo(f"  - 前置节点 {pn.get('name') or pn.get('name_en')}: {st_txt}（{extra}）")
     scope = f"  - 分析窗口: {result.lookback}（起点 {result.window_start or '全历史'}，" \
             f"窗口内 {result.loaded_trading_days} 个交易日"
     if result.window_expanded:
@@ -149,6 +156,8 @@ def list_chains_cmd():
         click.echo(f"    数据域: {chain.domain}"
                    + ("（A 股）" if chain.domain == "a_share" else "（外围·市场自身日历）"))
         click.echo(f"    分析窗口: {chain.lookback}")
+        if chain.pre_nodes:
+            click.echo(f"    前置节点: {', '.join(s.name_en + (f' {s.params}' if s.params else '') for s in chain.pre_nodes)}")
         click.echo(f"    模块: {', '.join(s.name_en + (f' {s.params}' if s.params else '') for s in chain.modules)}")
         click.echo(f"    文件: {chain.source_path}")
     if len(chains) == 1:

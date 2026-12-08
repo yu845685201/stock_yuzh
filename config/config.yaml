@@ -57,12 +57,18 @@ sync:
   timeout: 30
   kline_max_workers: 8
   kline_stock_batch_size: 1000
-  # 日K双源三模式配置（V3.0 方案）
-  kline_day_tail_limit: 5                  # 日常增量拉取的尾部条数
-  kline_day_tail_window: 10                # 区间起点落在最近N个交易日内时改用tail（避免小范围补齐触发全量拉取）
+  # 日K双源三模式配置（V3.0 方案 + 逐股高水位增量）
+  kline_day_tail_limit: 5                  # 显式区间回退/默认尾部条数
+  kline_day_tail_window: 10                # 显式区间起点落在最近N个交易日内时改用tail（避免小范围补齐触发全量拉取）
+  kline_day_incremental_overlap: 3         # 水位线增量校验重叠根数（保除权检测与昨收链）
+  kline_day_incremental_max_gap: 790       # 水位线增量走动态tail的最大缺口交易日数（>则退化全量，对齐TDX单次800上限）
+  kline_day_skip_delisted: true            # 日常增量默认跳过已退市股（list_status='D'；显式--codes/--init仍放行）
+  kline_day_skip_bj_legacy: true           # 日常增量跳过北交所已迁移老号段僵尸码（bj.43/83/87，避免 250 只冷查拖慢日K主流程）
   kline_day_detect_threshold_abs: 0.01     # 除权检测绝对阈值（元）
   kline_day_detect_threshold_pct: 0.002    # 除权检测相对阈值（占价格比例）
   kline_day_raw_match_tolerance: 0.005     # 原始域不可变校验容差（元）
+  kline_day_explicit_auto_rebase: true     # T-05：短显式区间补齐检出除权接缝时自动整股重拉自愈并落触发清单
+  stock_list_backfill_cooldown_days: 30    # T-06：连续无日K未上市股 list_date 回填负缓存冷却天数
   # raw 兜底（日K线raw兜底与自动恢复方案 V1.0）：qfq 尾部缺口（THS 未发布）时用 raw 值兜底，
   # 行级标记 source='TDXAPI_RAWFB'，台账 kline_day_raw_fallback 追踪，恢复阶段自动销账
   kline_day_raw_fallback:
@@ -70,6 +76,7 @@ sync:
     max_stocks_per_run: 1500               # 单次运行兜底股票数上限（防系统性故障时异常放大）
     # ---- 批次2（数据采集链路耗时优化技术方案 V1.1 §4，2026-11-20）：恢复扫描拆分 ----
     embedded_recover: auto                 # 内嵌恢复执行范围：auto=仅全市场日常增量执行（定向补股/显式区间/init 不再扫全台账，改由独立恢复作业领取）；on=总是执行（旧行为）；off=完全停用（独立作业验证后切换）
+    embedded_recover_max_stocks: 50        # 内嵌恢复单次最大股票数（并发 4 线程），防历史大积压阻塞日K主流程；超量由 recover-kline-raw-fallback 分批消费
     recover_max_stocks: 500                # 独立恢复作业（recover-kline-raw-fallback）单批股票数预算
     recover_budget_seconds: 600            # 独立恢复作业墙钟预算（到预算停止发起新请求）
     recover_backoff_seconds: 1800          # 未发布/拉取失败记录的退避秒（到期可重领）
@@ -151,6 +158,29 @@ review:
   top_n: 20                     # 明细表行数上限
   volume_surge_min: 2.0         # 放量大涨入选倍数
   industry_sources: [sw_2021, sina_hy]   # 行业映射优先级（sw_2021 缺失股回退 sina_hy）
+  # 衍生指数配置（路线 B：本地沪主板流通市值正向合成，不走外部 IndexKlineManager 采集）
+  derived_indices:
+    - code: "990001"
+      ts_code: sh.990001
+      name: 上证剔科创
+      base_index: sh.000001
+      base_date: "20200721"
+      base_point: 3320.89
+      mirror_start_date: "20190101"
+      min_listed_days: 365      # 常规新股入指缓冲自然日（对齐 000001 官方规则）
+      fast_entry_top_n: 10      # 沪市前 10 大流通市值新股快速入指
+      fast_entry_days: 90       # 快速入指缓冲自然日
+      suspend_carry_days: 120   # 停牌股延续上次收盘市值的最大交易日窗口
+  # 上证指数拆分前后双轨对比配置（doc/上证指数剥离科创板优化与技术方案-V1.0-20261201.md）
+  sse_split_compare:
+    enabled: true
+    raw_code: sh.000001
+    stripped_code: sh.990001
+    divergence_warn_pct: 0.30   # 涨跌幅绝对差 ≥0.30pp 触发导语与专卡显著提示
+    position_warn_pct: 15.0     # 60日位置百分位差 ≥15pp 触发位置背离提示
+  # 量价四象限多锚（上证原指 + 上证剔科创 + 中证全指）
+  volume_price:
+    index_codes: ["000001", "990001", "000985"]
   # 资金锚质量标签规则（P1-6；实测=表内直取 / 代理=关联量替代 / 停旧值=快照日期早于
   # 锚定日一律覆盖；north_detail 披露止于 20240816 恒为停旧值，不参与综合置信度）
   money_anchor_tags:
@@ -181,11 +211,23 @@ review:
     ice: {max_streak_lte: 2, burst_rate_gte: 0.5}      # 冰点：高度≤2 或 炸板率≥50%
     ebb: {premium_mean_lte: 0}                          # 退潮：昨日涨停溢价均值≤0
     climax: {max_streak_gte: 5, premium_mean_gte: 4.0, breadth_ratio_gte: 2.5}  # 高潮：高度≥5 且 溢价≥4%；市场宽度（涨跌家数比，独立于涨停 cohort）2026-10-28 校准升格定位判据（阈值 2.0→2.5，依据 data/calibration/breadth_calibration_20261026_0024.md：ge2.5 非高潮日次日溢价 2.44% vs 基线 1.95%）——形态=非高潮日宽度达标记「偏暖」标注，档名/候选联动不变；2026-10-27 前为 2.0 参考口径（不参与定位）
+  # T-11/T-12：复盘报告前置数据就绪度门禁与严格 A-H 跨日对齐阈值
+  ah_mapping_max_lag_days: 0    # A-H 对比最大容许市场交易日滞后（0=严禁跨日计算溢价/差值）
+  readiness_gate:
+    enabled: true
+    l0_min_kline_coverage: 0.98
+    l0_max_missing_traded: 0
+    l1_min_money_flow_coverage: 0.95
+    l1_min_seal_coverage: 0.90
+    l2_macro_daily_max_days: 5
+    l2_macro_monthly_max_days: 50
   # 转天交易预案（第六章子节）判据初版：2026-10-05 新增，阈值待用户校准定稿
   # （流程同情绪判据 §3；用途=条件-动作参考框架，非次日涨跌预测）
   tomorrow_plan:
     overseas_gap_pct: 1.5       # 盘前外围情景分档：恒指/纳指较锚定日收盘 ±1.5% 触发 P1/P3
     volume_band_pct: 20         # 盘中量能验证分档：转天成交额较今日基准 ±20%
+    require_veto_ready: true    # T-13：VETO 源（公告/龙虎榜/财报/封板）未就绪时锁定正式候选发布（Fail-Closed）
+    require_seal_for_r1: true   # T-13：R1 梯队接力强制要求封板开板数据到位，缺失不再跳过过滤
     # 买入候选规则（判据初版；R1 梯队接力 / R2 主线跟随 / R3 趋势新高 / R4 机构席位，
     # 与情绪周期联动开放：高潮仅 R1，冰点/退潮不开放；每类带确认/否决/风控决策树）
     buy_rules:
@@ -219,6 +261,7 @@ review_sync:
   retry_attempts: 3               # 网络类异常重试次数（风控信号不重试）
   # ---- 数据采集链路风险修复（方案 V1.0，2026-11-18）----
   freshness_check_enabled: true   # F1 数据新鲜度巡检（编排末尾自动跑；独立 CLI sync-freshness-check）
+  auto_reconcile_enabled: true    # 编排末尾自动运行盘后对账补齐（复用盘后包本地缓存，自动清零日K/资金流/估值/情绪缺口）
   # freshness_rules:               # F1 规则可覆盖缺省 18 表规则，格式：
   #   - {table: his_kline_day, date_column: trade_date, freq: daily, max_lag_days: 3, label: 全市场日K}
   data_date_check_enabled: true   # F2 "成功≠有当日数据"校验（源自报 data_date_max < 基准日 → 降级待补）
@@ -239,8 +282,12 @@ review_sync:
   ths_interval: 2.0
   sina_interval: 1.0
   sina_sector_interval: 2.0     # 新浪 vip 板块接口（行业分类/概念成分，缺失数据采集方案 20260928）
+  sector_progress_every_nodes: 20    # T-06：板块长任务进度日志节点间隔
+  sector_progress_every_seconds: 60  # T-06：板块长任务进度日志时间间隔（秒）
   sw_interval: 5.0              # 申万一级行业分类文件（swsresearch 下载中心，31+1 请求/次）
+  sw_prefer_bundle: true        # 优先使用本地补链 CA bundle（config/swsresearch_ca.pem），省去每晚 certifi 握手失败重试 3 次（~25s）
   tdx_official_interval: 2.0    # 通达信官网盘后包（北交所日K/全市场对拍，每交易日仅 1 请求）
+  tdx_official_cache_dir: data/tdx_official_packages  # 盘后包本地 zip 留存目录（BjKlineManager 与盘后对账共用，避免重复下载）
   # 源间并发（用户决策 2026-09-27）：依赖驱动调度（2026-11-01 升级）——各源声明依赖，
   # 依赖完成即提交（THS 只等公告/披露、与日K并行）；各源内部仍按各自限速节奏执行。
   # 外网源源内并发仅 THS 财报放开（用户拍板 2026-11-01，并发 2 保守起步）；
@@ -254,6 +301,7 @@ review_sync:
     interval: 1.0                # 请求间隔（秒，串行）
     page_size: 50                # 每页条数
     max_pages: 5                 # 单次增量最大翻页数（首采可 --pages 显式放大）
+    catchup_max_pages: 20        # T-03：断档追赶自动放大翻页上限（仍未追平记 PARTIAL+缺口）
   # 分笔资金流（tdx 本地；P2 全市场扩面，量价资金方案 V1.1 2026-10-05）
   money_flow:
     concurrent_workers: 4        # 20261031 3→4：tdx 本地源无风控，配合节拍 0.05s 全市场 ~5 分钟
@@ -298,6 +346,9 @@ review_sync:
     interval_seconds: 1.0
     max_symbols: 300          # 日增量重拉目标上限（库内有持仓股票，封顶防一次拉爆）
   margin_lookback_days: 5        # 两融发布滞后回看天数（深所周末期间周中数据延迟可见）
+  margin_sla:                    # T-01：两融分交易所差异化发布窗口（北京时间）
+    sse_next_calendar_day_time: "09:00"
+    szse_next_trade_day_time: "09:00"
   # THS 财报（探路结论为"不可行"时置 false，报告章节标待补；三项 THS 源共用探路结论）
   ths_finance:
     enabled: true
@@ -335,6 +386,7 @@ review_sync:
     - {code: "399006", ts_code: sz.399006, name: 创业板指, exchange: szse}
     - {code: "000688", ts_code: sh.000688, name: 科创50, exchange: sse}
     - {code: "000300", ts_code: sh.000300, name: 沪深300, exchange: sse}
+    - {code: "000905", ts_code: sh.000905, name: 中证500, exchange: sse}
     - {code: "000852", ts_code: sh.000852, name: 中证1000, exchange: sse}
     - {code: "899050", ts_code: bj.899050, name: 北证50, exchange: bse}
   # 中证指数估值关注清单（官网每日 indicator 文件；中证仅发布其管理指数，
@@ -377,6 +429,9 @@ review_sync:
   # A 股侧不采集（避免双表双口径）；池子由用户定稿增删
   overseas_kline_interval: 1.5   # 串行限速（init 全量 ~170 请求约 5 分钟）
   overseas_kline_init_years: 10
+  overseas_kline_strip_intraday: true    # T-02：盘中未收盘合成 bar 落库前剥离，消除次日假重述雪崩
+  overseas_kline_restate_tol: 0.002      # T-02：qfq 重述相对偏差阈值（0.2%，过滤浮点抖动）
+  overseas_kline_max_restate_per_run: 5  # T-02：单轮最大 10 年重拉配额（防雪崩限流）
   overseas_kline_indices:
     - {code: hkHSI, name: 恒生指数}
     - {code: hkHSCEI, name: 国企指数}
@@ -429,6 +484,19 @@ review_sync:
   # publish=版本表 asof 正式启用——须影子 publish_ready 连续为 true 后切换）
   financial_report:
     mode: shadow
+  # 财报结构化数据优化 V1.3：五表不可变发布路由与跨年 TTM 默认策略（两文档完全一致）
+  # mode: legacy(沿用已止血旧路径) | shadow(五表双算差异归因) | canary(白名单灰度) | publish(正式接管)
+  financial_dataset:
+    mode: shadow
+    default_scope: consolidated
+    default_visibility_mode: disclosure_version_asof
+    asof_allow_approx_ttm: false
+    latest_allow_approx_ttm: true
+    comparative_drift_limit_pct: 0.01
+    ttm_sensitivity_limit_pct: 0.02
+    canary_codes: []
+    history_start_year: 2014
+    pdf_llm_assist_enabled: false
   # 巨潮公告 ann_type 标题分类词表（供复盘按类筛选，不做全文解析）
   # H 项（补全方案 4.8，决策 6 推荐 B 增补）：顺序敏感先专后泛，新类别置于"增减持/重大事项"前；
   # 实测词表增补后"其他"占比约 42~52%（原 6 类仅降至 70.8%，验收线 ≤60%）

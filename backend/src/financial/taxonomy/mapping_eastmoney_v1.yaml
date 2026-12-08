@@ -1,0 +1,131 @@
+# 东方财富 F10 元级精度三表及主要指标字段映射表 V1.0
+# 经 2026-12-07 P0-Probe 实测验证（688110.SH 精确到 0.01 元与 PDF 原文第 8 页完全一致，
+# 同时覆盖银行 000001.SZ / 保险 601318.SH / 证券 600030.SH）。
+source: eastmoney_f10
+schema_version: "em_f10_map_v1.0"
+precision_class: cent_exact
+verified_date: "2026-12-07"
+approved: true
+
+org_type_to_template:
+  "通用": general
+  "银行": bank
+  "保险": insurance
+  "证券": securities
+
+company_type_to_template:
+  4: general
+  3: bank
+  2: insurance
+  1: securities
+
+balance_fields:
+  cash_funds: {key: MONETARYFUNDS, mult: 1.0}
+  trading_financial_assets: {key: TRADE_FINASSET_NOTFVTPL, mult: 1.0}
+  notes_receivable: {key: NOTE_RECE, mult: 1.0}
+  accounts_receivable: {key: ACCOUNTS_RECE, mult: 1.0}
+  notes_and_accounts_receivable: {key: NOTE_ACCOUNTS_RECE, mult: 1.0}
+  receivables_financing: {key: FINANCE_RECE, mult: 1.0}
+  prepayments: {key: PREPAYMENT, mult: 1.0}
+  other_receivables: {key: TOTAL_OTHER_RECE, mult: 1.0}
+  inventory: {key: INVENTORY, mult: 1.0}
+  contract_assets: {key: CONTRACT_ASSET, mult: 1.0}
+  total_current_assets: {key: TOTAL_CURRENT_ASSETS, mult: 1.0}
+  long_term_equity_investment: {key: LONG_EQUITY_INVEST, mult: 1.0}
+  fixed_assets: {key: FIXED_ASSET, mult: 1.0}
+  construction_in_progress: {key: CIP, mult: 1.0}
+  right_of_use_assets: {key: USERIGHT_ASSET, mult: 1.0}
+  intangible_assets: {key: INTANGIBLE_ASSET, mult: 1.0}
+  goodwill: {key: GOODWILL, mult: 1.0}
+  deferred_tax_assets: {key: DEFER_TAX_ASSET, mult: 1.0}
+  total_noncurrent_assets: {key: TOTAL_NONCURRENT_ASSETS, mult: 1.0}
+  total_assets: {key: TOTAL_ASSETS, mult: 1.0}
+  loans_and_advances: {key: LOAN_ADVANCE, mult: 1.0}
+  customer_deposits: {key: ACCEPT_DEPOSIT, mult: 1.0}
+  agent_trading_securities: {key: AGENT_TRADE_SECURITY, mult: 1.0}
+  short_term_borrowings: {key: SHORT_LOAN, mult: 1.0}
+  notes_payable: {key: NOTE_PAYABLE, mult: 1.0}
+  accounts_payable: {key: ACCOUNTS_PAYABLE, mult: 1.0}
+  notes_and_accounts_payable: {key: NOTE_ACCOUNTS_PAYABLE, mult: 1.0}
+  advances_from_customers: {key: ADVANCE_RECEIVABLES, mult: 1.0}
+  contract_liabilities: {key: CONTRACT_LIAB, mult: 1.0}
+  employee_benefits_payable: {key: STAFF_SALARY_PAYABLE, mult: 1.0}
+  taxes_payable: {key: TAX_PAYABLE, mult: 1.0}
+  other_payables: {key: TOTAL_OTHER_PAYABLE, mult: 1.0}
+  current_portion_noncurrent_debt: {key: NONCURRENT_LIAB_1YEAR, mult: 1.0}
+  total_current_liabilities: {key: TOTAL_CURRENT_LIAB, mult: 1.0}
+  long_term_borrowings: {key: LONG_LOAN, mult: 1.0}
+  bonds_payable: {key: BOND_PAYABLE, mult: 1.0}
+  lease_liabilities: {key: LEASE_LIAB, mult: 1.0}
+  provisions: {key: PREDICT_LIAB, mult: 1.0}
+  deferred_income: {key: DEFER_INCOME, mult: 1.0}
+  deferred_tax_liabilities: {key: DEFER_TAX_LIAB, mult: 1.0}
+  total_noncurrent_liabilities: {key: TOTAL_NONCURRENT_LIAB, mult: 1.0}
+  total_liabilities: {key: TOTAL_LIABILITIES, mult: 1.0}
+  paid_in_capital: {key: SHARE_CAPITAL, mult: 1.0}
+  other_equity_instruments: {key: OTHER_EQUITY_TOOL, mult: 1.0}
+  capital_reserve: {key: CAPITAL_RESERVE, mult: 1.0}
+  treasury_shares: {key: TREASURY_SHARES, mult: 1.0}
+  surplus_reserve: {key: SURPLUS_RESERVE, mult: 1.0}
+  retained_earnings: {key: UNASSIGN_RPOFIT, mult: 1.0}
+  equity_parent: {key: TOTAL_PARENT_EQUITY, mult: 1.0}
+  equity_minority: {key: MINORITY_EQUITY, mult: 1.0}
+  equity_total: {key: TOTAL_EQUITY, mult: 1.0}
+
+income_fields:
+  total_operating_revenue: {key: TOTAL_OPERATE_INCOME, mult: 1.0}
+  operating_revenue: {key: OPERATE_INCOME, mult: 1.0}
+  total_operating_cost: {key: TOTAL_OPERATE_COST, mult: 1.0}
+  operating_cost: {key: OPERATE_COST, mult: 1.0}
+  tax_surcharges: {key: OPERATE_TAX_ADD, mult: 1.0}
+  selling_expense: {key: SALE_EXPENSE, mult: 1.0}
+  admin_expense: {key: MANAGE_EXPENSE, mult: 1.0}
+  rd_expense: {key: RESEARCH_EXPENSE, mult: 1.0}
+  finance_expense: {key: FINANCE_EXPENSE, mult: 1.0}
+  interest_expense: {key: FE_INTEREST_EXPENSE, mult: 1.0}
+  interest_income: {key: FE_INTEREST_INCOME, mult: 1.0}
+  net_interest_income: {key: INTEREST_NI, mult: 1.0}
+  net_fee_commission_income: {key: FEE_COMMISSION_NI, mult: 1.0}
+  earned_premium: {key: EARNED_PREMIUM, mult: 1.0}
+  other_income: {key: OTHER_INCOME, mult: 1.0}
+  investment_income: {key: INVEST_INCOME, mult: 1.0}
+  fair_value_change: {key: FAIRVALUE_CHANGE_INCOME, mult: 1.0}
+  credit_impairment_loss: {key: CREDIT_IMPAIRMENT_INCOME, mult: 1.0}
+  asset_impairment_loss: {key: ASSET_IMPAIRMENT_INCOME, mult: 1.0}
+  operating_profit: {key: OPERATE_PROFIT, mult: 1.0}
+  non_operating_income: {key: NONBUSINESS_INCOME, mult: 1.0}
+  non_operating_expense: {key: NONBUSINESS_EXPENSE, mult: 1.0}
+  profit_before_tax: {key: TOTAL_PROFIT, mult: 1.0}
+  income_tax: {key: INCOME_TAX, mult: 1.0}
+  net_profit_total: {key: NETPROFIT, mult: 1.0}
+  net_profit_parent: {key: PARENT_NETPROFIT, mult: 1.0}
+  net_profit_minority: {key: MINORITY_INTEREST, mult: 1.0}
+  net_profit_parent_deducted: {key: DEDUCT_PARENT_NETPROFIT, mult: 1.0}
+  eps_basic: {key: BASIC_EPS, mult: 1.0}
+  eps_diluted: {key: DILUTED_EPS, mult: 1.0}
+
+cashflow_fields:
+  cash_received_sales: {key: SALES_SERVICES, mult: 1.0}
+  tax_refunds_received: {key: RECEIVE_TAX_REFUND, mult: 1.0}
+  operating_cash_inflow_total: {key: TOTAL_OPERATE_INFLOW, mult: 1.0}
+  cash_paid_suppliers: {key: BUY_SERVICES, mult: 1.0}
+  cash_paid_staff: {key: PAY_STAFF_CASH, mult: 1.0}
+  cash_paid_taxes: {key: PAY_ALL_TAX, mult: 1.0}
+  operating_cash_outflow_total: {key: TOTAL_OPERATE_OUTFLOW, mult: 1.0}
+  cfo_net: {key: NETCASH_OPERATE, mult: 1.0}
+  cash_capex: {key: CONSTRUCT_LONG_ASSET, mult: 1.0}
+  cash_paid_investments: {key: INVEST_PAY_CASH, mult: 1.0}
+  cfi_net: {key: NETCASH_INVEST, mult: 1.0}
+  cash_received_borrowings: {key: RECEIVE_LOAN_CASH, mult: 1.0}
+  cash_debt_repayment: {key: PAY_DEBT_CASH, mult: 1.0}
+  cash_dividend_interest_paid: {key: ASSIGN_DIVIDEND_PORFIT, mult: 1.0}
+  cff_net: {key: NETCASH_FINANCE, mult: 1.0}
+  fx_effect_cash: {key: RATE_CHANGE_EFFECT, mult: 1.0}
+  cash_equivalent_net_increase: {key: CCE_ADD, mult: 1.0}
+  cash_equivalent_open: {key: BEGIN_CCE, mult: 1.0}
+  cash_equivalent_close: {key: END_CCE, mult: 1.0}
+
+indicator_fields:
+  roe_weighted_disclosed: {key: ROEJQ, mult: 0.01}
+  gross_margin_disclosed: {key: XSMLL, mult: 0.01}
+  net_profit_parent_deducted: {key: KCFJCXSYJLR, mult: 1.0}

@@ -176,6 +176,22 @@ class CollectionLineageDaoMixin:
                     cursor.execute(ddl)
                 for idx in self._COLLECTION_INDEX_DDL:
                     cursor.execute(idx)
+                # T-09 增量列（幂等，同步维护在 doc/migrations/20261206_collection_observability.sql）
+                for ddl in (
+                    "ALTER TABLE sync_job ADD COLUMN IF NOT EXISTS root_run_id VARCHAR(64)",
+                    "ALTER TABLE sync_job ADD COLUMN IF NOT EXISTS git_commit VARCHAR(40)",
+                    "ALTER TABLE sync_job ADD COLUMN IF NOT EXISTS git_dirty BOOLEAN",
+                    "ALTER TABLE sync_job ADD COLUMN IF NOT EXISTS git_diff_stat TEXT",
+                    "CREATE INDEX IF NOT EXISTS idx_sync_job_root_run_id ON sync_job (root_run_id)",
+                    "ALTER TABLE sync_partition ADD COLUMN IF NOT EXISTS target_objects INTEGER",
+                    "ALTER TABLE sync_partition ADD COLUMN IF NOT EXISTS exempt_objects INTEGER",
+                    "ALTER TABLE sync_partition ADD COLUMN IF NOT EXISTS ok_objects INTEGER",
+                    "ALTER TABLE sync_partition ADD COLUMN IF NOT EXISTS failed_objects INTEGER",
+                    "ALTER TABLE sync_partition ADD COLUMN IF NOT EXISTS inserted_rows INTEGER",
+                    "ALTER TABLE sync_partition ADD COLUMN IF NOT EXISTS updated_rows INTEGER",
+                    "ALTER TABLE sync_partition ADD COLUMN IF NOT EXISTS queue_wait_ms INTEGER",
+                ):
+                    cursor.execute(ddl)
             conn.commit()
         logger.info('闭环控制表 ensure 完成（sync_job/sync_partition/dataset_revision/'
                     'recompute_task/sync_partition_current）')
@@ -187,16 +203,22 @@ class CollectionLineageDaoMixin:
                       parent_job_id: Optional[str] = None,
                       calendar_version: Optional[str] = None,
                       config_hash: Optional[str] = None,
-                      requested_sources: Optional[List[str]] = None) -> None:
+                      requested_sources: Optional[List[str]] = None,
+                      root_run_id: Optional[str] = None,
+                      git_commit: Optional[str] = None,
+                      git_dirty: Optional[bool] = None,
+                      git_diff_stat: Optional[str] = None) -> None:
         """创建采集作业（RUNNING）。job_id 由应用生成（new_id）"""
         with conn.cursor() as cursor:
             cursor.execute("""
                 INSERT INTO sync_job (job_id, parent_job_id, target_date, run_mode,
                                       cutoff_at, calendar_version, config_hash,
-                                      requested_sources, status, started_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'RUNNING', NOW())
+                                      requested_sources, root_run_id, git_commit,
+                                      git_dirty, git_diff_stat, status, started_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'RUNNING', NOW())
             """, (job_id, parent_job_id, target_date, run_mode, cutoff_at,
-                  calendar_version, config_hash, _j(requested_sources or [])))
+                  calendar_version, config_hash, _j(requested_sources or []),
+                  root_run_id, git_commit, git_dirty, git_diff_stat))
 
     def finish_job_tx(self, conn: Any, job_id: str, status: str,
                       execution_status: Optional[str] = None,
@@ -242,6 +264,9 @@ class CollectionLineageDaoMixin:
             'invalid_codes': None, 'missing_codes': None, 'page_evidence': None,
             'quality': None, 'recoverability': None, 'revision_id': None,
             'error_detail': None,
+            'target_objects': None, 'exempt_objects': None,
+            'ok_objects': None, 'failed_objects': None,
+            'inserted_rows': None, 'updated_rows': None, 'queue_wait_ms': None,
         }
         row = {**defaults, **row}
         with conn.cursor() as cursor:
@@ -251,14 +276,19 @@ class CollectionLineageDaoMixin:
                  expected_date, source_business_date, quote_at, source_published_at,
                  first_observed_at, availability_basis, status, reason_codes,
                  expected_codes, observed_codes, invalid_codes, missing_codes,
-                 page_evidence, quality, recoverability, revision_id, error_detail)
+                 page_evidence, quality, recoverability, revision_id, error_detail,
+                 target_objects, exempt_objects, ok_objects, failed_objects,
+                 inserted_rows, updated_rows, queue_wait_ms)
                 VALUES (%(partition_id)s, %(job_id)s, %(dataset)s, %(source)s, %(market)s,
                         %(partition_key)s, %(expected_date)s, %(source_business_date)s,
                         %(quote_at)s, %(source_published_at)s, %(first_observed_at)s,
                         %(availability_basis)s, %(status)s, %(reason_codes)s,
                         %(expected_codes)s, %(observed_codes)s, %(invalid_codes)s,
                         %(missing_codes)s, %(page_evidence)s, %(quality)s,
-                        %(recoverability)s, %(revision_id)s, %(error_detail)s)
+                        %(recoverability)s, %(revision_id)s, %(error_detail)s,
+                        %(target_objects)s, %(exempt_objects)s, %(ok_objects)s,
+                        %(failed_objects)s, %(inserted_rows)s, %(updated_rows)s,
+                        %(queue_wait_ms)s)
                 ON CONFLICT (job_id, dataset, source, market, partition_key)
                 DO UPDATE SET expected_date = EXCLUDED.expected_date,
                     source_business_date = EXCLUDED.source_business_date,
@@ -277,6 +307,13 @@ class CollectionLineageDaoMixin:
                     recoverability = EXCLUDED.recoverability,
                     revision_id = EXCLUDED.revision_id,
                     error_detail = EXCLUDED.error_detail,
+                    target_objects = EXCLUDED.target_objects,
+                    exempt_objects = EXCLUDED.exempt_objects,
+                    ok_objects = EXCLUDED.ok_objects,
+                    failed_objects = EXCLUDED.failed_objects,
+                    inserted_rows = EXCLUDED.inserted_rows,
+                    updated_rows = EXCLUDED.updated_rows,
+                    queue_wait_ms = EXCLUDED.queue_wait_ms,
                     update_time = NOW()
             """, {**row,
                   'reason_codes': _j(row.get('reason_codes') or []),

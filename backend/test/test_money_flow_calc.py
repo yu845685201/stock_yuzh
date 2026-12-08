@@ -290,3 +290,117 @@ class TestSealRowTouchGate:
         m = self._mgr()
         row = m._seal_row_for(self._stock(preclose=None), self.TICKS, '20261023')
         assert row is not None
+
+
+# ---------------------------------------------------------------- 定向补采 codes 上下文修复
+
+class TestExecuteForcedCodes:
+    """MoneyFlowManager.execute(codes=...) 必须从 his_kline_day 快照补齐 amount/ohlc/preclose/is_st，
+    跳过停牌/无成交股，确保 big_net_pct 有效且非触板股不会误写 limit_seal_stats_daily。"""
+
+    def _make_full_mgr(self, snapshot, trades_by_code):
+        import threading
+        m = MoneyFlowManager.__new__(MoneyFlowManager)
+        m.full_market = True
+        m.include_burst = True
+        m.big_amount_threshold = 500000.0
+        m.super_big_threshold = 1000000.0
+        m.pct_threshold = 0.07
+        m.top_amount_n = 50
+        m.gray_limit = 200
+        m.concurrent_workers = 2
+        m.request_interval = 0.0
+        m.throttle_on_timeout_pct = 0.05
+        m._rate_lock = threading.Lock()
+        m._last_request_ts = 0.0
+        m._interval_holder = [0.0]
+
+        class _DB:
+            def __init__(self):
+                self.money_rows = []
+                self.seal_rows = []
+
+            def fetch_day_kline_snapshot(self, td):
+                return snapshot
+
+            def fetch_money_flow_codes(self, td, calib_note=None):
+                return set()
+
+            def upsert_money_flows(self, rows):
+                self.money_rows.extend(rows)
+                return len(rows)
+
+            def upsert_seal_stats(self, rows):
+                self.seal_rows.extend(rows)
+                return len(rows)
+
+        class _Src:
+            def connect(self):
+                return True
+
+            def get_minute_trade_history(self, code6, td=None):
+                return trades_by_code.get(code6, [])
+
+        m.db = _DB()
+        m.source = _Src()
+        return m
+
+    def test_forced_codes_loads_snapshot_skips_suspended_and_guards_seal(self, monkeypatch):
+        monkeypatch.setattr('src.sync.money_flow_manager.write_review_report',
+                            lambda *a, **k: None)
+        snapshot = [
+            # 普通股（涨 2%，未触板）
+            {'ts_code': 'sz.000510', 'stock_code': '000510', 'stock_name': '新金路',
+             'trade_date': '20261126', 'close': 7.10, 'preclose': 6.96, 'high': 7.20,
+             'low': 6.90, 'amount': 327449120.0, 'change_rate': 2.01, 'is_st': False},
+            # 涨停股（触及 +10% 涨停）
+            {'ts_code': 'sh.600519', 'stock_code': '600519', 'stock_name': '贵州茅台',
+             'trade_date': '20261126', 'close': 110.0, 'preclose': 100.0, 'high': 110.0,
+             'low': 101.0, 'amount': 500000000.0, 'change_rate': 10.0, 'is_st': False},
+            # 停牌股（amount=0，必须跳过而非抓空失败）
+            {'ts_code': 'sz.300001', 'stock_code': '300001', 'stock_name': '停牌测试',
+             'trade_date': '20261126', 'close': 10.0, 'preclose': 10.0, 'high': 10.0,
+             'low': 10.0, 'amount': 0.0, 'change_rate': 0.0, 'is_st': False},
+        ]
+        trades_by_code = {
+            '000510': [
+                {'Price': 7100, 'Volume': 1000, 'Status': 0, 'Time': '2026-11-26T09:35:00+08:00'},
+            ],
+            '600519': [
+                {'Price': 105000, 'Volume': 100, 'Status': 0, 'Time': '2026-11-26T09:30:00+08:00'},
+                {'Price': 110000, 'Volume': 100, 'Status': 0, 'Time': '2026-11-26T10:00:00+08:00'},
+            ],
+        }
+        m = self._make_full_mgr(snapshot, trades_by_code)
+        # 混传 sz.000510 / SH600519 / 300001 + 重复码，验证归一化去重
+        res = m.execute(trade_date='20261126',
+                        codes=['sz.000510', 'SH600519', '300001', '000510'])
+        assert res['success'] is True
+        assert res['stats']['stocks_ok'] == 2
+        assert res['stats']['stocks_failed'] == 0
+        assert res['stats']['subset']['skipped_suspended'] == 1
+
+        by_code = {r['ts_code']: r for r in m.db.money_rows}
+        assert set(by_code) == {'sz.000510', 'sh.600519'}
+        # 成交额来自日K快照，big_net_pct 非空
+        assert by_code['sz.000510']['total_amt'] == pytest.approx(327449120.0)
+        assert by_code['sz.000510']['big_net_pct'] is not None
+        assert by_code['sh.600519']['total_amt'] == pytest.approx(500000000.0)
+        assert by_code['sh.600519']['big_net_pct'] is not None
+
+        # 非触板股 sz.000510 不落 limit_seal_stats_daily；涨停股 sh.600519 正常落行
+        assert [r['ts_code'] for r in m.db.seal_rows] == ['sh.600519']
+
+    def test_forced_codes_all_missing_in_kline_fails_cleanly(self, monkeypatch):
+        monkeypatch.setattr('src.sync.money_flow_manager.write_review_report',
+                            lambda *a, **k: None)
+        snapshot = [
+            {'ts_code': 'sz.000001', 'stock_code': '000001', 'stock_name': '平安银行',
+             'trade_date': '20261126', 'close': 10.0, 'preclose': 10.0, 'high': 10.0,
+             'low': 10.0, 'amount': 1e7, 'change_rate': 0.0, 'is_st': False},
+        ]
+        m = self._make_full_mgr(snapshot, {})
+        res = m.execute(trade_date='20261126', codes=['sz.300999'])
+        assert res['success'] is False
+        assert res['stats']['subset']['skipped_missing_kline'] == 1
+        assert res['errors']

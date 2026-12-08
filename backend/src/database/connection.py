@@ -33,6 +33,7 @@ from .dao_review_sync import ReviewDaoMixin
 from .dao_collection_lineage import CollectionLineageDaoMixin
 from .dao_collection_retry import CollectionRetryDaoMixin
 from .dao_review_publication import ReviewPublicationDaoMixin
+from .dao_financial_structured import FinancialStructuredDaoMixin
 
 
 class DatabaseConnection(
@@ -48,5 +49,6 @@ class DatabaseConnection(
     CollectionLineageDaoMixin,
     CollectionRetryDaoMixin,
     ReviewPublicationDaoMixin,
+    FinancialStructuredDaoMixin,
 ):
     """数据库连接管理类 - 向后兼容，支持连接池优化"""

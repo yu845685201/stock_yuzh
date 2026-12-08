@@ -53,25 +53,82 @@ def _load_manifest(path: Path) -> Optional[Dict[str, Any]]:
 
 
 def _scope_codes(as_of: str) -> Optional[Dict[str, Any]]:
-    """采集目标代码清单（scope manifest；缺失返回 None）。"""
+    """采集目标代码清单（scope manifest；缺失返回 None）。
+
+    2026-12-02 升级（T1）：若清单含 ``active_codes_by_market``（在市应采范围），优先以在市
+    范围作为当日应采分母，并将退市/未上市/北交旧码单列为 ``exempt_inactive``；读取历史旧
+    清单时平滑回退 ``codes_by_market``。
+    """
     manifest = _load_manifest(_repo_tmp_dir() / f'kline_day_scope_{as_of}.json')
     if not manifest:
         return None
+    active_map = manifest.get('active_codes_by_market')
+    has_active_split = isinstance(active_map, dict) and any(active_map.values())
+    raw_map = active_map if has_active_split else (manifest.get('codes_by_market') or {})
     codes: set = set()
-    for lst in (manifest.get('codes_by_market') or {}).values():
+    for lst in raw_map.values():
         codes.update(str(c) for c in lst or [])
     if not codes:
         return None
-    return {'codes': codes, 'n_expected': int(manifest.get('codes_total') or len(codes)),
-            'source': f'tmp/kline_day_scope_{as_of}.json'}
+    exempt_codes = {str(c) for c in (manifest.get('exempt_inactive_codes') or [])}
+    return {
+        'codes': codes,
+        'n_expected': int(manifest.get('active_total') or len(codes)) if has_active_split
+        else int(manifest.get('codes_total') or len(codes)),
+        'n_scope_all': int(manifest.get('codes_total') or (len(codes) + len(exempt_codes))),
+        'exempt_inactive': exempt_codes,
+        'has_active_split': has_active_split,
+        'source': f'tmp/kline_day_scope_{as_of}.json',
+    }
 
 
-def _missing_reasons(as_of: str, missing: set) -> Dict[str, Any]:
-    """缺行代码 → 单主因归类（证据来自 gap 清单；无清单全部待核）。"""
+def _reconcile_manifest(as_of: str) -> Optional[Dict[str, Any]]:
+    """盘后包对账清单（tmp/kline_day_reconcile_<日>.json；缺失返回 None）。"""
+    path = _repo_tmp_dir() / f'kline_day_reconcile_{as_of}.json'
+    if not path.exists():
+        return None
+    data = _load_manifest(path)
+    if not data:
+        return None
+    data['_source'] = f'tmp/kline_day_reconcile_{as_of}.json'
+    return data
+
+
+def _missing_reasons(as_of: str, missing: set,
+                     reconcile: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """缺行代码 → 单主因归类（优先联立盘后包对账清单，次取 gap 清单；无清单全部待核）。"""
     out: Dict[str, Any] = {'reasons': {}, 'source': None}
     if not missing:
         out['reasons'] = {}
         return out
+    if reconcile and reconcile.get('package_status') == 'ok':
+        rec_traded = {str(c) for c in (reconcile.get('missing_traded') or [])}
+        rec_untraded = {str(c) for c in (reconcile.get('missing_untraded') or [])}
+        reasons: Dict[str, int] = {}
+        n_traded_gap = 0
+        n_untraded = 0
+        n_non_pkg = 0
+        for code in missing:
+            if code in rec_traded:
+                n_traded_gap += 1
+            elif code in rec_untraded:
+                n_untraded += 1
+            else:
+                n_non_pkg += 1
+        if n_traded_gap:
+            reasons['盘后包核实有成交漏采'] = n_traded_gap
+        if n_untraded:
+            reasons['停牌/无成交（盘后包核实）'] = n_untraded
+        if n_non_pkg:
+            # 盘后包覆盖当日全部沪深北在市挂牌证券；未出现在盘后包且无成交缺口者
+            # 主要为历史退市/北交旧码或未上市范围冗余
+            lbl = ('非交易/退市或换码豁免（盘后包无成交记录）'
+                   if not rec_traded else '盘后包未见记录（待核）')
+            reasons[lbl] = n_non_pkg
+        out['reasons'] = reasons
+        out['source'] = reconcile.get('_source')
+        return out
+
     gap = _load_manifest(_repo_tmp_dir() / f'kline_day_gap_{as_of}.json')
     if not gap:
         out['reasons'] = {_PENDING_REASON: len(missing)}
@@ -80,7 +137,7 @@ def _missing_reasons(as_of: str, missing: set) -> Dict[str, Any]:
     out['source'] = f'tmp/kline_day_gap_{as_of}.json'
     evidence: Dict[str, set] = {key: {str(c) for c in (gap.get(key) or [])}
                                 for key, _ in _REASON_PRIORITY}
-    reasons: Dict[str, int] = {}
+    reasons = {}
     pending = 0
     for code in missing:
         for key, label in _REASON_PRIORITY:
@@ -127,6 +184,11 @@ def coverage_facts(as_of: str, cs_today) -> Dict[str, Any]:
             if float(chg) > 0:
                 up.add(ts)
     scope = _scope_codes(as_of)
+    reconcile = _reconcile_manifest(as_of)
+    reconciled_ok = bool(reconcile and reconcile.get('package_status') == 'ok')
+    reconciled_zero_gap = bool(
+        reconciled_ok and len(reconcile.get('missing_traded') or []) == 0
+    )
     out: Dict[str, Any] = {
         'as_of': as_of,
         'n_rows_total': len(rows),
@@ -135,11 +197,16 @@ def coverage_facts(as_of: str, cs_today) -> Dict[str, Any]:
         'n_up_total': len(up),
         'available': False,
         'scope_source': None,
-        'n_expected': None, 'n_rows': None, 'n_traded': None,
+        'reconcile_source': reconcile.get('_source') if reconciled_ok else None,
+        'reconciled_traded_zero_gap': reconciled_zero_gap,
+        'reconcile_missing_traded': len(reconcile.get('missing_traded') or []) if reconciled_ok else None,
+        'reconcile_missing_untraded': len(reconcile.get('missing_untraded') or []) if reconciled_ok else None,
+        'n_expected': None, 'n_scope_all': None, 'n_exempt_inactive': None,
+        'n_rows': None, 'n_traded': None,
         'n_valid_change': None, 'n_up': None,
         'n_missing': None, 'n_no_volume': None, 'n_invalid_change': None,
         'n_unexpected_rows': None,
-        'up_ratio_valid': None, 'up_ratio_scope': None,
+        'up_ratio_valid': None, 'up_ratio_scope': None, 'up_ratio_scope_upper': None,
         'missing_reasons': None, 'missing_reason_source': None,
     }
     if scope is None:
@@ -158,11 +225,13 @@ def coverage_facts(as_of: str, cs_today) -> Dict[str, Any]:
     a = valid & expected
     u = up & expected
     missing = expected - o
-    reasons = _missing_reasons(as_of, missing)
+    reasons = _missing_reasons(as_of, missing, reconcile=reconcile)
     out.update({
         'available': True,
         'scope_source': scope['source'],
         'n_expected': len(expected),
+        'n_scope_all': scope['n_scope_all'],
+        'n_exempt_inactive': len(scope['exempt_inactive']),
         'n_rows': len(o),
         'n_traded': len(v),
         'n_valid_change': len(a),
@@ -173,6 +242,7 @@ def coverage_facts(as_of: str, cs_today) -> Dict[str, Any]:
         'n_unexpected_rows': len(rows) - len(o),
         'up_ratio_valid': round(len(u) / len(a), 4) if a else None,
         'up_ratio_scope': round(len(u) / len(expected), 4) if expected else None,
+        'up_ratio_scope_upper': round((len(u) + len(missing)) / len(expected), 4) if expected else None,
         'missing_reasons': reasons['reasons'],
         'missing_reason_source': reasons.get('source'),
     })
@@ -190,12 +260,19 @@ def coverage_note(cov: Dict[str, Any]) -> str:
         return (f"采集覆盖：目标清单缺失——面板自身可证 计 {cov.get('n_rows')} 行、"
                 f"有成交 {cov.get('n_traded')}、涨跌幅有效 {cov.get('n_valid_change')}、"
                 f"上涨 {cov.get('n_up')}（E 口径缺行与占比不可算，如实标注）")
-    bits = [f"采集范围 {cov['n_expected']} 只，入库 {cov['n_rows']} 只，"
+    scope_lbl = (f"在市应采 {cov['n_expected']} 只（全表 {cov['n_scope_all']} 只，非在市豁免 "
+                 f"{cov['n_exempt_inactive']} 只）"
+                 if cov.get('n_exempt_inactive') else f"采集范围 {cov['n_expected']} 只")
+    bits = [f"{scope_lbl}，入库 {cov['n_rows']} 只，"
             f"有成交 {cov['n_traded']} 只，缺行 {cov['n_missing']} 只"]
     reasons = cov.get('missing_reasons') or {}
     if reasons:
         detail = '、'.join(f'{k} {v}' for k, v in reasons.items())
         bits.append(f'（缺行主因：{detail}）')
+    if cov.get('reconciled_traded_zero_gap'):
+        untr = cov.get('reconcile_missing_untraded')
+        untr_txt = f'，停牌/无成交 {untr} 只' if untr else ''
+        bits.append(f'；盘后包对账有成交缺口 0 只{untr_txt}')
     if cov.get('n_no_volume'):
         bits.append(f"；有行无成交 {cov['n_no_volume']} 只")
     if cov.get('n_invalid_change'):
@@ -206,16 +283,45 @@ def coverage_note(cov: Dict[str, Any]) -> str:
 
 
 def coverage_sensitive_note(cov: Dict[str, Any]) -> str:
-    """结论对缺口的敏感性说明（§4.3：说明哪些结论对缺口敏感）。"""
-    if not cov.get('available') or not cov.get('n_missing'):
+    """结论对缺口的敏感性说明（T1 2026-12-02 修订：按广度方向分三态检验边界）。
+
+    - 普涨（≥70%）：检验最坏下界 U / E_act；
+    - 普跌（≤30%）：检验最坏上界 (U + M_act) / E_act（若盘后包核实有成交 0 缺口则直接精确成立）；
+    - 分化（30%~70%）：展示双边可能区间 [下界, 上界]。
+    """
+    if not cov.get('available'):
         return ''
-    ratios = []
-    if cov.get('up_ratio_valid') is not None:
-        ratios.append(f"已交易样本中 {cov['up_ratio_valid']:.1%} 上涨")
-    if cov.get('up_ratio_scope') is not None:
-        ratios.append(f"即便以整个采集范围作分母也有 {cov['up_ratio_scope']:.1%}")
-    text = '缺口敏感性：' + '，'.join(ratios) + '——普涨判断较稳' \
-        if ratios else '缺口敏感性：'
-    text += (f"；涨停与题材排名按已采集 {cov['n_rows']} 只样本统计"
-             f"（缺 {cov['n_missing']} 只，榜单读数受采样影响）")
-    return text
+    r_val = cov.get('up_ratio_valid')
+    n_missing = int(cov.get('n_missing') or 0)
+    reconciled_clean = bool(cov.get('reconciled_traded_zero_gap'))
+    if not n_missing and not reconciled_clean:
+        return ''
+    if r_val is None:
+        return (f"缺口敏感性：涨停与题材排名按已采集 {cov['n_rows']} 只样本统计"
+                f"（缺 {n_missing} 只，榜单读数受采样影响）")
+
+    verdict = '普涨' if r_val >= 0.70 else ('普跌' if r_val <= 0.30 else '分化')
+    if reconciled_clean:
+        return (f"缺口敏感性：已交易样本中 {r_val:.1%} 上涨；通达信盘后包对账确认当日"
+                f"有成交缺口 0 只——{verdict}判断精确成立（涨停与题材排名按已入库 "
+                f"{cov['n_rows']} 只样本统计）")
+
+    lo = cov.get('up_ratio_scope')
+    hi = cov.get('up_ratio_scope_upper')
+    if hi is None and lo is not None and cov.get('n_expected'):
+        hi = round(min(1.0, lo + n_missing / float(cov['n_expected'])), 4)
+
+    if r_val >= 0.70:
+        stable = '普涨判断较稳' if (lo is not None and lo >= 0.70) else '缺口较大，普涨定性待补采确认'
+        bound = f"，即便以整个采集范围作分母下界仍有 {lo:.1%}" if lo is not None else ''
+    elif r_val <= 0.30:
+        stable = '普跌判断较稳' if (hi is not None and hi <= 0.30) else '若缺行股集中上涨可能缓和普跌读数，待补采确认'
+        bound = f"，即便缺行股全部上涨上界亦仅 {hi:.1%}" if hi is not None else ''
+    else:
+        stable = '分化判断较稳'
+        bound = (f"（计入缺行可能区间 {lo:.1%}~{hi:.1%}）"
+                 if (lo is not None and hi is not None) else '')
+
+    return (f"缺口敏感性：已交易样本中 {r_val:.1%} 上涨{bound}——{stable}；"
+            f"涨停与题材排名按已采集 {cov['n_rows']} 只样本统计"
+            f"（缺 {n_missing} 只，榜单读数受采样影响）")

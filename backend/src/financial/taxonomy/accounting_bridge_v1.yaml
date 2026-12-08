@@ -1,0 +1,54 @@
+# 跨十年（2017—2026）新旧会计准则合成规则（V1.3 E06 五态安全传播）
+# 严禁对 source_missing / not_disclosed / extraction_failed / conflict 盲目当 0！
+# 仅允许 reported、confirmed_absent（整表完整提取确认无此行）或 not_applicable（准则生效前）按 0 参与。
+schema_version: "accounting_bridge_v1.0"
+
+composites:
+  broad_advances_received:
+    cn_name: 广义预收及合同负债
+    operation: safe_sum
+    applicable_templates: [general]
+    components:
+      - metric: contract_liabilities
+        effective_from_year: 2020
+      - metric: advances_from_customers
+
+  broad_operating_receivables:
+    cn_name: 广义营业应收（应收账款+票据+款项融资+合同资产）
+    operation: safe_sum
+    applicable_templates: [general]
+    components:
+      - metric: accounts_receivable
+      - metric: notes_receivable
+      - metric: receivables_financing
+        effective_from_year: 2019
+      - metric: contract_assets
+        effective_from_year: 2020
+
+  interest_bearing_debt:
+    cn_name: 全口径有息负债
+    operation: safe_sum
+    applicable_templates: [general]
+    components:
+      - metric: short_term_borrowings
+      - metric: current_portion_noncurrent_debt
+      - metric: long_term_borrowings
+      - metric: bonds_payable
+      - metric: lease_liabilities
+        effective_from_year: 2021
+
+  common_equity_parent:
+    cn_name: 普通股归母所有者权益（扣除优先股/永续债）
+    operation: safe_sub
+    applicable_templates: [general, bank, insurance, securities]
+    minuend: equity_parent
+    subtrahend: other_equity_instruments
+
+  admin_and_rd_expense:
+    cn_name: 管理与研发合并费用（跨 2018 利润表改版可比口径）
+    operation: safe_sum
+    applicable_templates: [general]
+    components:
+      - metric: admin_expense
+      - metric: rd_expense
+        effective_from_year: 2018

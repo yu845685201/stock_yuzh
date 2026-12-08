@@ -49,6 +49,8 @@ class RunMeta:
     missing_count: int = 0
     suspended_count: int = 0
     suspended_detail: Optional[Dict[str, List[str]]] = None
+    #: 链级前置数据处理节点（pre_nodes）执行摘要列表
+    pre_nodes: Optional[List[Dict[str, Any]]] = None
     version: str = "1.0"
 
 

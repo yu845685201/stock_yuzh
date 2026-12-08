@@ -50,9 +50,13 @@ PERIODIC_CATEGORIES = ('category_ndbg_szsh', 'category_bndbg_szsh',
 DEFAULT_UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
               'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36')
 
-# 非正文条目关键词：摘要/英文版/取消/更正公告等不落盘（试点实测标题中确实混入；
-# 注意「更正公告」排除的是更正公告本身，「（更正后）」完整报告由 _REVISION_MARKS 保留）
-EXCLUDE_KEYWORDS = ('摘要', '英文', '取消', '更正公告', '更正说明')
+# 非正文条目关键词（V1.3 P0-Hotfix E5：扩充拦截提示性公告/问询回复/审核意见/说明会/预约/延期等；
+# 完整前置分类逻辑统一委托给 src.financial.document_classifier.classify_announcement_title）
+EXCLUDE_KEYWORDS = (
+    '摘要', '英文', '取消', '更正公告', '更正说明',
+    '提示性公告', '披露提示', '问询函', '核查意见', '审核意见',
+    '书面审核', '说明会', '预约', '延期',
+)
 
 # 报告期结束日（NN -> 月-日），进度表 last_stat_date 与报告期比较均用该口径
 NN_PERIOD_END = {'01': '-03-31', '02': '-06-30', '03': '-09-30', '04': '-12-31'}
@@ -506,19 +510,15 @@ class CninfoSource:
     def parse_report_title(title: str) -> Optional[Tuple[int, str, bool]]:
         """标题 -> (报告期年份, NN, 是否修订版)；非正文条目或无法解析返回 None
 
+        V1.3 P0-Hotfix (E5)：统一委托给前置角色分类器，严格拦截提示性公告、问询函回复、
+        监事会审核意见、摘要、纯更正说明等非正文公告，仅放行 FULL_REPORT 正文（含更正后全文）。
         NN：01=一季报 02=半年报 03=三季报 04=年报
         """
-        if not title:
+        from ..financial.document_classifier import DocRole, classify_announcement_title
+        res = classify_announcement_title(title)
+        if res.role != DocRole.FULL_REPORT or res.year is None or res.nn is None:
             return None
-        t = title.replace('（', '(').replace('）', ')')
-        if any(k in t for k in EXCLUDE_KEYWORDS):
-            return None
-        for pattern, nn in _TITLE_PATTERNS:
-            m = pattern.search(t)
-            if m:
-                is_revision = any(k in t for k in _REVISION_MARKS)
-                return int(m.group(1)), nn, is_revision
-        return None
+        return res.year, res.nn, res.is_revision
 
     @staticmethod
     def period_end_date(year: int, nn: str) -> date:

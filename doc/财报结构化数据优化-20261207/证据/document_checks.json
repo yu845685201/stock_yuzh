@@ -1,0 +1,16 @@
+{
+  "doc_module_alignment": true,
+  "acceptance_items_mapped": 26,
+  "assumptions_identical": true,
+  "local_links_valid": true,
+  "fences_closed": true,
+  "business_document_no_code_leak": true,
+  "code_unchanged_since_inspection": true,
+  "review_fixes": [
+    "result_identity_scope_unique",
+    "raw_occurrence_retained",
+    "independent_due_unknown_denominator",
+    "latest_observed_snapshot_route",
+    "immutable_version_and_migration_rollback"
+  ]
+}

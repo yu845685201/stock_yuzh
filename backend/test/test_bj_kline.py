@@ -332,3 +332,99 @@ class TestBjKlineManager:
         assert BjKlineManager._calc_turnover(1_000_000, 50_000_000) == pytest.approx(2.0)
         assert BjKlineManager._calc_turnover(1_000_000, None) is None
         assert BjKlineManager._calc_turnover(1_000_000, 0) is None
+
+    def test_audit_volume_diff_and_traded_missing(self):
+        """盘后包核对：检测 >100 股成交量偏差、容忍 <=100 股零股舍入、区分有成交/无成交缺口"""
+        from src.sync.bj_kline_manager import audit_kline_against_package
+        pkg = [
+            # 成交量严重低报：46,209,651 vs 231,300 -> volume_diff
+            {'market': 'sz', 'code': '000510', 'name': '新金路',
+             'prev_close': 6.88, 'open': 7.01, 'high': 7.32, 'low': 6.86,
+             'close': 7.10, 'volume': 46209651, 'amount': 327449120.0},
+            # 正常零股截断：46,209,651 vs 46,209,600（差 51 股 <= 100）-> 通过
+            {'market': 'sh', 'code': '600519', 'name': '贵州茅台',
+             'prev_close': 1230.0, 'open': 1231.0, 'high': 1244.0, 'low': 1230.0,
+             'close': 1243.88, 'volume': 2636651, 'amount': 3260057865.0},
+            # 有成交缺失：包内有量有额，库内无行 -> missing(traded=True)
+            {'market': 'sz', 'code': '300750', 'name': '宁德时代',
+             'prev_close': 200.0, 'open': 201.0, 'high': 205.0, 'low': 199.0,
+             'close': 204.0, 'volume': 5000000, 'amount': 1020000000.0},
+            # 停牌无成交缺失：volume=0 -> missing(traded=False)
+            {'market': 'sz', 'code': '300001', 'name': '停牌股',
+             'prev_close': 10.0, 'open': 10.0, 'high': 10.0, 'low': 10.0,
+             'close': 10.0, 'volume': 0, 'amount': 0.0},
+        ]
+        db_rows = [
+            {'ts_code': 'sz.000510', 'stock_code': '000510', 'raw_close': 7.10,
+             'volume': 231300.0, 'amount': 327449120.0},
+            {'ts_code': 'sh.600519', 'stock_code': '600519', 'raw_close': 1243.88,
+             'volume': 2636600.0, 'amount': 3260057865.0},
+        ]
+        diffs = audit_kline_against_package(pkg, db_rows, '20261126', include_bj=True)
+        by_key = {(d['ts_code'], d['kind']): d for d in diffs}
+        assert ('sz.000510', 'volume_diff') in by_key
+        assert by_key[('sz.000510', 'volume_diff')]['vol_diff'] == 46209651 - 231300
+        assert ('sh.600519', 'volume_diff') not in by_key
+        assert ('sz.300750', 'missing') in by_key and by_key[('sz.300750', 'missing')]['traded'] is True
+        assert ('sz.300001', 'missing') in by_key and by_key[('sz.300001', 'missing')]['traded'] is False
+
+
+class TestOfficialPackageCache:
+    """TdxOfficialSource 本地 zip 缓存：首次下载落盘、二次命中零请求、损坏自愈、404 不缓存"""
+
+    def test_cache_write_hit_and_corrupt_recovery(self, tmp_path, monkeypatch):
+        monkeypatch.setattr('src.data_sources.tdx_official_source.MARKET_MIN_PRICED_ROWS',
+                            {'sh': 1, 'sz': 1, 'bj': 1})
+        src = TdxOfficialSource({
+            'review_sync': {
+                'tdx_official_interval': 0,
+                'tdx_official_cache_dir': str(tmp_path),
+            }
+        })
+        payload = _full_package(ymd='20260929')
+        calls = {'n': 0}
+
+        class FakeResp:
+            status_code = 200
+            content = payload
+
+        def fake_request(method, url, **kw):
+            calls['n'] += 1
+            return FakeResp()
+
+        monkeypatch.setattr(src, '_request', fake_request)
+
+        # 首次下载并落盘缓存
+        rows1 = src.fetch_daily_package('20260929')
+        assert calls['n'] == 1
+        cache_file = tmp_path / '20260929.zip'
+        assert cache_file.exists() and cache_file.stat().st_size == len(payload)
+
+        # 二次命中本地缓存，零 HTTP 请求
+        rows2 = src.fetch_daily_package('20260929')
+        assert calls['n'] == 1
+        assert len(rows2) == len(rows1)
+
+        # 缓存损坏时自动重下覆盖
+        cache_file.write_bytes(b'corrupted-zip')
+        rows3 = src.fetch_daily_package('20260929')
+        assert calls['n'] == 2
+        assert len(rows3) == len(rows1)
+        assert cache_file.read_bytes() == payload
+
+    def test_404_not_cached(self, tmp_path, monkeypatch):
+        src = TdxOfficialSource({
+            'review_sync': {
+                'tdx_official_interval': 0,
+                'tdx_official_cache_dir': str(tmp_path),
+            }
+        })
+
+        class FakeResp:
+            status_code = 404
+            content = b'not found'
+
+        monkeypatch.setattr(src, '_request', lambda *a, **k: FakeResp())
+        with pytest.raises(ValueError, match='未发布'):
+            src.fetch_daily_package('20260925')
+        assert not (tmp_path / '20260925.zip').exists()

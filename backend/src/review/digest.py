@@ -47,6 +47,9 @@ th, td { border: 1px solid #d0d7de; padding: 6px 10px; text-align: left; }
 th { background: #f6f8fa; }
 tbody tr:nth-child(even) { background: #f6f8fa; }
 blockquote { border-left: 4px solid #d0d7de; margin: 8px 0; padding: 4px 14px; color: #57606a; }
+code { background: #f6f8fa; padding: 1px 5px; border-radius: 4px;
+       font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+hr { border: none; border-top: 1px solid #eaeef2; margin: 1.2em 0; }
 .note { color: #57606a; font-size: 0.88em; }
 .up { color: #c0392b; } .down { color: #1e8449; }
 .disclaimer { margin-top: 2.5em; padding: 10px 14px; background: #f6f8fa;
@@ -222,6 +225,63 @@ def svg_sparkline(name: str, points: List[float], dates: Optional[List[str]] = N
     return ''.join(parts)
 
 
+def svg_dual_sparkline(
+    name_a: str, points_a: List[float],
+    name_b: str, points_b: List[float],
+    dates: Optional[List[str]] = None,
+    width: int = 640, height: int = 120,
+) -> str:
+    """双线归一化累计涨跌幅对比折线图（同起点 0%，对比上证指数 vs 上证剔科创）。"""
+    n = min(len(points_a), len(points_b))
+    if n < 2 or points_a[0] <= 0 or points_b[0] <= 0:
+        return ''
+    pa = [(p / points_a[0] - 1.0) * 100.0 for p in points_a[:n]]
+    pb = [(p / points_b[0] - 1.0) * 100.0 for p in points_b[:n]]
+    lo = min(min(pa), min(pb), 0.0)
+    hi = max(max(pa), max(pb), 0.0)
+    span = (hi - lo) or 1.0
+    pad_x, top_y, bot_y = 10, 26, height - 20
+    chart_h = bot_y - top_y
+    step = (width - 2 * pad_x) / (n - 1)
+
+    def _xy(series: List[float]) -> List[Tuple[float, float]]:
+        return [(pad_x + i * step, bot_y - (v - lo) / span * chart_h) for i, v in enumerate(series)]
+
+    ca, cb = _xy(pa), _xy(pb)
+    path_a = ' '.join(f'{"M" if i == 0 else "L"}{x:.1f},{y:.1f}' for i, (x, y) in enumerate(ca))
+    path_b = ' '.join(f'{"M" if i == 0 else "L"}{x:.1f},{y:.1f}' for i, (x, y) in enumerate(cb))
+    zero_y = bot_y - (0.0 - lo) / span * chart_h
+
+    col_a, col_b = '#c0392b', '#2980b9'
+    diff_end = pa[-1] - pb[-1]
+    parts = [_svg_open(width, height)]
+    parts.append(
+        f'<text x="{pad_x}" y="15" fill="#1f2328">{_esc(name_a)} vs {_esc(name_b)}'
+        f'（近 {n} 日起点归一累计%｜差 {diff_end:+.2f}pp）</text>'
+    )
+    parts.append(
+        f'<line x1="{pad_x}" y1="{zero_y:.1f}" x2="{width - pad_x}" y2="{zero_y:.1f}" '
+        f'stroke="#d0d7de" stroke-width="1" stroke-dasharray="3,3"/>'
+    )
+    parts.append(f'<path d="{path_a}" fill="none" stroke="{col_a}" stroke-width="1.8"/>')
+    parts.append(f'<path d="{path_b}" fill="none" stroke="{col_b}" stroke-width="1.8" stroke-dasharray="5,3"/>')
+    ax, ay = ca[-1]
+    bx, by = cb[-1]
+    parts.append(f'<circle cx="{ax:.1f}" cy="{ay:.1f}" r="3" fill="{col_a}"/>')
+    parts.append(f'<circle cx="{bx:.1f}" cy="{by:.1f}" r="3" fill="{col_b}"/>')
+    parts.append(
+        f'<text x="{width - pad_x}" y="15" text-anchor="end" font-size="11">'
+        f'<tspan fill="{col_a}">━ {_esc(name_a)} {pa[-1]:+.1f}%</tspan>'
+        f'　<tspan fill="{col_b}">┅ {_esc(name_b)} {pb[-1]:+.1f}%</tspan></text>'
+    )
+    parts.append(f'<text x="{pad_x}" y="{height - 4}" fill="{C_AXIS}">'
+                 f'{_esc(dates[0]) if dates else ""}</text>')
+    parts.append(f'<text x="{width - pad_x}" y="{height - 4}" text-anchor="end" '
+                 f'fill="{C_AXIS}">{_esc(dates[n - 1]) if dates and len(dates) >= n else ""}</text>')
+    parts.append('</svg>')
+    return ''.join(parts)
+
+
 def svg_vbars(items: List[Tuple[str, Optional[float]]], width: int = 640,
               height: int = 150) -> str:
     """竖向条形（假期区间累积% 等，支持 None→'—'）。"""
@@ -304,10 +364,10 @@ _MD_TABLE_SEP = re.compile(r'^\s*\|?[\s:|-]*-[\s:|-]*\|')
 
 
 def _inline(text: str) -> str:
-    # V4.4 T1：bold 转换单一出处（renderer.md_bold）——正则/替换逐字符
-    # 与原实现相同，digest 输出逐字节不变（回归测试即证）
-    from .renderer import md_bold
-    return md_bold(_esc(text))
+    # V4.4 T1 + T4（2026-12-02）：行内语法单一出处（renderer.md_inline），
+    # 先保护 `code` 再转换 **bold**，避免反引号裸露或代码内星号误配对
+    from .renderer import md_inline
+    return md_inline(_esc(text))
 
 
 def _md_table_row(line: str) -> List[str]:
@@ -333,44 +393,76 @@ def _flush_md_table(buf: List[str], out: List[str]) -> None:
         out.extend(f'<p>{_inline(line.strip())}</p>' for line in buf)
 
 
-def md_fragment_to_html(md_text: str) -> str:
-    """解读文本 markdown 子集 → HTML 片段（#标题/列表/引用/表格/段落/**粗体**）。
+_MD_HR = re.compile(r'^\s*(?:-{3,}|\*{3,})\s*$')
+_MD_DUP_H1 = re.compile(r'^#\s+.*复盘解读\s*$')
 
-    只装配不加工：不改写任何内容，仅做结构转换与转义。
+
+def md_fragment_to_html(md_text: str) -> str:
+    """解读文本 markdown 子集 → HTML 片段（#标题/列表/二级嵌套/分隔线/引用/表格/段落/`code`/`**粗体**`）。
+
+    只装配不加工：不改写任何内容，仅做结构转换与转义（T4 2026-12-02 扩展）。
     """
     out: List[str] = []
     list_open: Optional[str] = None
+    sub_ul_open = False
     table_buf: List[str] = []
+    seen_content = False
+
+    def _close_lists() -> None:
+        nonlocal list_open, sub_ul_open
+        if sub_ul_open:
+            out.append('</ul></li>')
+            sub_ul_open = False
+        if list_open:
+            out.append(f'</{list_open}>')
+            list_open = None
+
     for raw in md_text.replace('\r\n', '\n').split('\n'):
         line = raw.rstrip()
         if line.strip().startswith('|'):
             # 表格行：关闭列表态后缓冲，连续 | 行成块
-            if list_open:
-                out.append(f'</{list_open}>')
-                list_open = None
+            _close_lists()
             table_buf.append(line)
+            seen_content = True
             continue
         if table_buf:
             _flush_md_table(table_buf, out)
             table_buf = []
         if not line.strip():
-            if list_open:
-                out.append(f'</{list_open}>')
-                list_open = None
+            _close_lists()
+            continue
+        # 首行冗余 H1（如 `# 20261201 每日复盘解读`）与外层 `<h2>复盘解读</h2>` 重复，跳过
+        if not seen_content and _MD_DUP_H1.match(line.strip()):
+            seen_content = True
+            continue
+        seen_content = True
+        if _MD_HR.match(line):
+            _close_lists()
+            out.append('<hr>')
             continue
         m = re.match(r'^(#{1,4})\s+(.*)$', line)
         if m:
-            if list_open:
-                out.append(f'</{list_open}>')
-                list_open = None
+            _close_lists()
             level = min(len(m.group(1)) + 1, 5)
             out.append(f'<h{level}>{_inline(m.group(2))}</h{level}>')
             continue
         if line.startswith('>'):
-            if list_open:
-                out.append(f'</{list_open}>')
-                list_open = None
+            _close_lists()
             out.append(f'<blockquote>{_inline(line.lstrip("> ").strip())}</blockquote>')
+            continue
+        # 有序列表内缩进 >=2 空格的 `-`/`*` 作为嵌套无序子列表，不打断外层 `<ol>` 编号
+        sub_m = re.match(r'^\s{2,}[-*]\s+(.*)$', line)
+        if sub_m and list_open == 'ol':
+            if not sub_ul_open:
+                if out and out[-1].endswith('</li>'):
+                    out[-1] = out[-1][:-5]
+                    out.append('<ul>')
+                    sub_ul_open = True
+                else:
+                    _close_lists()
+                    out.append('<ul>')
+                    list_open = 'ul'
+            out.append(f'<li>{_inline(sub_m.group(1))}</li>')
             continue
         m = re.match(r'^\s*[-*]\s+(.*)$', line)
         kind = 'ul'
@@ -378,6 +470,9 @@ def md_fragment_to_html(md_text: str) -> str:
             m = re.match(r'^\s*\d+[.、]\s+(.*)$', line)
             kind = 'ol'
         if m:
+            if sub_ul_open:
+                out.append('</ul></li>')
+                sub_ul_open = False
             if list_open != kind:
                 if list_open:
                     out.append(f'</{list_open}>')
@@ -385,21 +480,18 @@ def md_fragment_to_html(md_text: str) -> str:
                 list_open = kind
             out.append(f'<li>{_inline(m.group(1))}</li>')
             continue
-        if list_open:
-            out.append(f'</{list_open}>')
-            list_open = None
+        _close_lists()
         out.append(f'<p>{_inline(line.strip())}</p>')
     if table_buf:
         _flush_md_table(table_buf, out)
-    if list_open:
-        out.append(f'</{list_open}>')
+    _close_lists()
     return '\n'.join(out)
 
 
 # ------------------------------------------------------------------ 数据装配
 
 def _sparkline_series(reader, as_of: str) -> List[Tuple[str, List[float], List[str]]]:
-    """两条迷你走势：上证指数（trade_index_info）+ 恒生指数（overseas_kline_day）。"""
+    """迷你走势序列：上证指数 + 上证剔科创（trade_index_info）+ 恒生指数（overseas_kline_day）。"""
     out: List[Tuple[str, List[float], List[str]]] = []
     try:
         rows = reader._query(
@@ -411,6 +503,16 @@ def _sparkline_series(reader, as_of: str) -> List[Tuple[str, List[float], List[s
             out.append(('上证指数', [float(r[1]) for r in rows], [str(r[0]) for r in rows]))
     except Exception as e:  # noqa: BLE001 —— 走势图为增强项，缺数据跳过
         logger.warning('digest 上证走势读取失败: %s', e)
+    try:
+        rows = reader._query(
+            "SELECT trade_date, close FROM trade_index_info "
+            "WHERE ts_code = 'sh.990001' AND trade_date <= %s AND close IS NOT NULL "
+            "ORDER BY trade_date DESC LIMIT 60", (as_of,))
+        if len(rows) >= 2:
+            rows = list(reversed(rows))
+            out.append(('上证剔科创', [float(r[1]) for r in rows], [str(r[0]) for r in rows]))
+    except Exception as e:  # noqa: BLE001
+        logger.debug('digest 上证剔科创走势读取失败: %s', e)
     try:
         rows = reader._query(
             "SELECT trade_date, close FROM overseas_kline_day "
@@ -646,7 +748,7 @@ def _render_tldr(fields: Dict[str, Optional[str]], cycle: Dict[str, Any],
     rows: List[str] = []
     trunk = fields.get('trunk')
     if trunk:
-        rows.append(f'<p><strong>主干</strong>：{_esc(trunk)}</p>')
+        rows.append(f'<p><strong>主干</strong>：{_inline(trunk)}</p>')
     metrics: List[str] = []
     pos = (cycle or {}).get('position')
     if pos:
@@ -673,7 +775,7 @@ def _render_tldr(fields: Dict[str, Optional[str]], cycle: Dict[str, Any],
         from .sections.tomorrow_plan import _match_positioning
         bias = _match_positioning(pos)
     if bias:
-        rows.append(f'<p><strong>转天倾向</strong>：{_esc(bias)}</p>')
+        rows.append(f'<p><strong>转天倾向</strong>：{_inline(bias)}</p>')
     if not rows:
         return None
     return '<div class="tldr">' + ''.join(rows) + '</div>'
@@ -944,7 +1046,12 @@ def build_digest(config_manager, as_of: Optional[str] = None,
         if sc.get('triggered'):
             open_bit = ''
             if sc.get('expectation') and sc.get('open_gap') is not None:
-                open_bit = (f"，今日上证开盘 {_fmt(sc.get('open_gap'), 2, True)}% —— "
+                strip_bit = ''
+                if sc.get('open_gap_stripped') is not None:
+                    dpp = (f"，差 {_fmt(sc.get('open_gap_diff_pp'), 2, True)}pp"
+                           if sc.get('open_gap_diff_pp') is not None else '')
+                    strip_bit = f"（剔科创 {_fmt(sc.get('open_gap_stripped'), 2, True)}%{dpp}）"
+                open_bit = (f"，今日上证开盘 {_fmt(sc.get('open_gap'), 2, True)}%{strip_bit} —— "
                             f"{_esc(sc['expectation'])}预期"
                             f"{_esc(sc.get('fulfilled') or '数据不足')}")
             elif sc.get('scenario_reason'):
@@ -1015,9 +1122,50 @@ def build_digest(config_manager, as_of: Optional[str] = None,
         parts.append('<div class="chart">' + svg_position_bars(a_idx_pos) + '</div>')
         parts.append('<p class="note">上：当日涨跌幅（红涨绿跌）；下：60 日窗口位置百分位'
                      '（虚线为 20%/80% 底部区/顶部区参考，橙=中性区）。</p>')
-    for name, pts, dates in sparks:
-        if name == '上证指数':
-            parts.append('<div class="chart">' + svg_sparkline(name, pts, dates) + '</div>')
+    # 迷你走势：上证指数 vs 上证剔科创同框双线图（无剔科创历史时退回单线图）
+    spark_by_name = {name: (pts, dates) for name, pts, dates in sparks}
+    if '上证指数' in spark_by_name and '上证剔科创' in spark_by_name:
+        pa, da = spark_by_name['上证指数']
+        pb, db_dates = spark_by_name['上证剔科创']
+        # 对齐共同交易日集合
+        mb = dict(zip(db_dates, pb))
+        aligned = [(d, p, mb[d]) for d, p in zip(da, pa) if d in mb]
+        if len(aligned) >= 2:
+            parts.append('<div class="chart">' + svg_dual_sparkline(
+                '上证指数', [x[1] for x in aligned],
+                '上证剔科创', [x[2] for x in aligned],
+                [x[0] for x in aligned],
+            ) + '</div>')
+        else:
+            parts.append('<div class="chart">' + svg_sparkline('上证指数', pa, da) + '</div>')
+    elif '上证指数' in spark_by_name:
+        pa, da = spark_by_name['上证指数']
+        parts.append('<div class="chart">' + svg_sparkline('上证指数', pa, da) + '</div>')
+
+    # 上证拆分前后对比摘要卡（同源于六维报告 §一 sse_split）
+    sse_split = env.get('sse_split') or {}
+    if sse_split.get('available'):
+        raw_s = sse_split.get('raw') or {}
+        str_s = sse_split.get('stripped') or {}
+        diff_s = sse_split.get('diff') or {}
+        parts.append(
+            f'<div class="tldr">'
+            f'<p><strong>上证拆分对比【{_esc(sse_split.get("regime"))}】</strong>：'
+            f'上证指数 {_pct_cell(raw_s.get("change_rate"))}%（收盘 {_fmt(raw_s.get("close"), 2)} / 60日位 {_fmt(raw_s.get("position_pct"), 1)}%）'
+            f' vs 上证剔科创 {_pct_cell(str_s.get("change_rate"))}%（收盘 {_fmt(str_s.get("close"), 2)} / 60日位 {_fmt(str_s.get("position_pct"), 1)}%），'
+            f'差值 {_fmt(diff_s.get("change_rate_pp"), 2, True)}pp'
+            + (f'，科创分流 {_fmt(diff_s.get("star_amount_yi"), 0)} 亿（占沪市 {_fmt(diff_s.get("star_amount_share_pct"), 1)}%）'
+               if diff_s.get('star_amount_yi') is not None else '')
+            + '。</p>'
+            + f'<p class="note">{_esc(sse_split.get("verdict"))}'
+            + (f'；⚠ {_esc(sse_split["position_note"])}' if sse_split.get('position_note') else '')
+            + '</p></div>'
+        )
+    elif sse_split.get('reason'):
+        parts.append(f'<p class="note">上证拆分对比待核：{_esc(sse_split["reason"])}</p>')
+    vp_div = ((agg.get('volume_price') or {}).get('data') or {}).get('sse_vp_divergence')
+    if vp_div:
+        parts.append(f'<p class="note">⚠ {_esc(vp_div)}</p>')
     # T3（V4.2）：两市成交额 60 日竖柱——「低位放量」主干判断的量能图证；
     # series 缺失不渲染不硬造（旧 v12 缓存日/空面板日均降级）
     amt = svg_amount_series('两市成交额',

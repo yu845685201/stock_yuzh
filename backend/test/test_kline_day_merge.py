@@ -53,6 +53,26 @@ class TestMergeKlineDaySources:
         assert manager._merge_kline_day_sources([], []) == ([], [])
         assert manager._merge_kline_day_sources(None, None) == ([], [])
 
+    def test_raw_volume_overrides_qfq_volume(self, manager):
+        """双源合并优先取通达信原始序列 Volume，原始域缺失/None 时回退 qfq Volume"""
+        qfq = [
+            _qfq('2026-11-25T15:00:00+08:00', 7100, 6880, volume=2313),
+            _qfq('2026-11-26T15:00:00+08:00', 7200, 7100, volume=8888),
+            _qfq('2026-11-27T15:00:00+08:00', 7300, 7200, volume=9999),
+        ]
+        raw = [
+            _raw('2026-11-25T15:00:00+08:00', 7100, 327449120000, volume=462096),
+            _raw('2026-11-26T15:00:00+08:00', 7200, 100000000, volume=None),
+        ]
+        merged, _skips = manager._merge_kline_day_sources(qfq, raw)
+        assert len(merged) == 3
+        # 11-25: raw Volume(462096) 覆盖异常 THS Volume(2313)
+        assert merged[0]['Volume'] == 462096
+        # 11-26: raw Volume 为 None 时保留 qfq Volume
+        assert merged[1]['Volume'] == 8888
+        # 11-27: raw 无该日行时保留 qfq Volume
+        assert merged[2]['Volume'] == 9999
+
 
 class TestDetectKlineDayRefetch:
     def _prepare(self, manager, monkeypatch, prev_close=None, stored_raw=None):

@@ -1,0 +1,114 @@
+# 通达信 GPCW 季度财务包 658 槽位映射表 V1.0
+# 全部槽位均于 2026-12-07 P0-Probe 经跨四行业 7+ 只真实公司（含 688110 PDF 原文真值）
+# 自动化对账核验通过（float32 相对误差 ≤ 1e-6，其中 FN520/FN521 万元精度 ≤ 5e-4）。
+source: tdx_gpcw
+schema_version: "gpcw_map_v1.0"
+precision_class: float32_7sig
+verified_date: "2026-12-07"
+approved: true
+
+# metric_code: {fn: 1-based FN槽位, mult: 换算至标准单位倍率(元/小数)}
+fields:
+  # 资产负债表
+  cash_funds: {fn: 8, mult: 1.0}
+  trading_financial_assets: {fn: 9, mult: 1.0}
+  notes_receivable: {fn: 10, mult: 1.0}
+  accounts_receivable: {fn: 11, mult: 1.0}
+  notes_and_accounts_receivable: {fn: 296, mult: 1.0}
+  receivables_financing: {fn: 437, mult: 10000.0}
+  prepayments: {fn: 12, mult: 1.0}
+  other_receivables: {fn: 13, mult: 1.0}
+  inventory: {fn: 17, mult: 1.0}
+  contract_assets: {fn: 435, mult: 10000.0}
+  total_current_assets: {fn: 21, mult: 1.0}
+  long_term_equity_investment: {fn: 25, mult: 1.0}
+  fixed_assets: {fn: 27, mult: 1.0}
+  construction_in_progress: {fn: 28, mult: 1.0}
+  right_of_use_assets: {fn: 438, mult: 10000.0}
+  intangible_assets: {fn: 33, mult: 1.0}
+  goodwill: {fn: 35, mult: 1.0}
+  deferred_tax_assets: {fn: 37, mult: 1.0}
+  total_noncurrent_assets: {fn: 39, mult: 1.0}
+  total_assets: {fn: 40, mult: 1.0}
+  short_term_borrowings: {fn: 41, mult: 1.0}
+  notes_payable: {fn: 43, mult: 1.0}
+  accounts_payable: {fn: 44, mult: 1.0}
+  notes_and_accounts_payable: {fn: 295, mult: 1.0}
+  advances_from_customers: {fn: 45, mult: 1.0}
+  contract_liabilities: {fn: 434, mult: 10000.0}
+  employee_benefits_payable: {fn: 46, mult: 1.0}
+  taxes_payable: {fn: 47, mult: 1.0}
+  other_payables: {fn: 50, mult: 1.0}
+  current_portion_noncurrent_debt: {fn: 52, mult: 1.0}
+  total_current_liabilities: {fn: 54, mult: 1.0}
+  long_term_borrowings: {fn: 55, mult: 1.0}
+  bonds_payable: {fn: 56, mult: 1.0}
+  lease_liabilities: {fn: 439, mult: 10000.0}
+  provisions: {fn: 59, mult: 1.0}
+  deferred_income: {fn: 297, mult: 1.0}
+  deferred_tax_liabilities: {fn: 60, mult: 1.0}
+  total_noncurrent_liabilities: {fn: 62, mult: 1.0}
+  total_liabilities: {fn: 63, mult: 1.0}
+  paid_in_capital: {fn: 64, mult: 1.0}
+  other_equity_instruments: {fn: 299, mult: 1.0}
+  capital_reserve: {fn: 65, mult: 1.0}
+  surplus_reserve: {fn: 66, mult: 1.0}
+  treasury_shares: {fn: 67, mult: 1.0}
+  retained_earnings: {fn: 68, mult: 1.0}
+  equity_minority: {fn: 69, mult: 1.0}
+  equity_parent: {fn: 271, mult: 1.0}
+  equity_total: {fn: 72, mult: 1.0}
+
+  # 利润表
+  total_operating_revenue: {fn: 502, mult: 10000.0}
+  operating_revenue: {fn: 74, mult: 1.0}
+  total_operating_cost: {fn: 519, mult: 10000.0}
+  operating_cost: {fn: 75, mult: 1.0}
+  tax_surcharges: {fn: 76, mult: 1.0}
+  selling_expense: {fn: 77, mult: 1.0}
+  admin_expense: {fn: 78, mult: 1.0}
+  rd_expense: {fn: 304, mult: 1.0}
+  finance_expense: {fn: 80, mult: 1.0}
+  interest_expense: {fn: 305, mult: 1.0}
+  interest_income: {fn: 306, mult: 1.0}
+  other_income: {fn: 300, mult: 1.0}
+  investment_income: {fn: 83, mult: 1.0}
+  fair_value_change: {fn: 82, mult: 1.0}
+  credit_impairment_loss: {fn: 520, mult: 10000.0}
+  asset_impairment_loss: {fn: 135, mult: -1.0}
+  operating_profit: {fn: 86, mult: 1.0}
+  non_operating_income: {fn: 88, mult: 1.0}
+  non_operating_expense: {fn: 89, mult: 1.0}
+  profit_before_tax: {fn: 92, mult: 1.0}
+  income_tax: {fn: 93, mult: 1.0}
+  net_profit_total: {fn: 95, mult: 1.0}
+  net_profit_parent: {fn: 96, mult: 1.0}
+  net_profit_minority: {fn: 97, mult: 1.0}
+  net_profit_parent_deducted: {fn: 206, mult: 1.0}
+  eps_basic: {fn: 1, mult: 1.0}
+  eps_diluted: {fn: 501, mult: 1.0}
+
+  # 现金流量表
+  cash_received_sales: {fn: 98, mult: 1.0}
+  tax_refunds_received: {fn: 99, mult: 1.0}
+  operating_cash_inflow_total: {fn: 101, mult: 1.0}
+  cash_paid_suppliers: {fn: 102, mult: 1.0}
+  cash_paid_staff: {fn: 103, mult: 1.0}
+  cash_paid_taxes: {fn: 104, mult: 1.0}
+  operating_cash_outflow_total: {fn: 106, mult: 1.0}
+  cfo_net: {fn: 107, mult: 1.0}
+  cash_capex: {fn: 114, mult: 1.0}
+  cash_paid_investments: {fn: 115, mult: 1.0}
+  cfi_net: {fn: 119, mult: 1.0}
+  cash_received_borrowings: {fn: 121, mult: 1.0}
+  cash_debt_repayment: {fn: 124, mult: 1.0}
+  cash_dividend_interest_paid: {fn: 125, mult: 1.0}
+  cff_net: {fn: 128, mult: 1.0}
+  fx_effect_cash: {fn: 129, mult: 1.0}
+  cash_equivalent_net_increase: {fn: 131, mult: 1.0}
+  cash_equivalent_open: {fn: 132, mult: 1.0}
+  cash_equivalent_close: {fn: 133, mult: 1.0}
+
+  # 披露比率（百分数→小数 ×0.01）
+  roe_weighted_disclosed: {fn: 281, mult: 0.01}
+  gross_margin_disclosed: {fn: 202, mult: 0.01}

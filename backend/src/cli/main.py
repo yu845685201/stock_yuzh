@@ -17,6 +17,7 @@ from src.database import DatabaseConnection
 from src.cli.analysis_cli import analyze
 from src.cli.common import csv_db_options, kline_range_options, parse_codes, render_sync_result
 from src.cli.review_sync_cli import review_commands, review_group
+from src.cli.financial_cli import financial_group
 
 
 def setup_logging():
@@ -46,6 +47,9 @@ for _review_cmd in review_commands:
 
 # 复盘报告生成命令组（复盘报告层方案 §5.5：review generate）
 cli.add_command(review_group)
+
+# 财报结构化数据 V1.3 命令组（financial hotfix-sync / ingest-gpcw / ingest-em / index-pdfs / replay）
+cli.add_command(financial_group)
 
 
 @cli.command()
@@ -197,8 +201,10 @@ def sync_kline_1min(ctx, no_csv, no_db, init_mode, start_date, end_date, codes):
 @cli.command()
 @csv_db_options
 @kline_range_options
+@click.option('--force', is_flag=True, default=False,
+              help='强制重拉目标日（忽略水位线已最新跳过，仅增量模式生效）')
 @click.pass_context
-def sync_kline_day(ctx, no_csv, no_db, init_mode, start_date, end_date, codes):
+def sync_kline_day(ctx, no_csv, no_db, init_mode, start_date, end_date, codes, force):
     """同步日K线数据"""
     save_to_csv = not no_csv
     save_to_db = not no_db
@@ -216,7 +222,7 @@ def sync_kline_day(ctx, no_csv, no_db, init_mode, start_date, end_date, codes):
     elif start_date and end_date:
         click.echo(f"  - 采集模式: 指定日期范围（{start_date} ~ {end_date}）")
     else:
-        click.echo("  - 采集模式: 增量更新（当天）")
+        click.echo(f"  - 采集模式: 增量更新（逐股高水位续采{'，强制重拉目标日' if force else ''}）")
 
     ts_codes = parse_codes(codes)
     if ts_codes:
@@ -229,7 +235,8 @@ def sync_kline_day(ctx, no_csv, no_db, init_mode, start_date, end_date, codes):
         end_date=end_date,
         ts_codes=ts_codes,
         save_to_csv=save_to_csv,
-        save_to_db=save_to_db
+        save_to_db=save_to_db,
+        force=force
     )
 
     render_sync_result(

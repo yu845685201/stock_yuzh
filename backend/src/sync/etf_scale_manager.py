@@ -122,6 +122,7 @@ class EtfScaleManager:
     def fetch_szse(self, stat_date: str) -> List[Dict[str, Any]]:
         all_rows: List[Dict[str, Any]] = []
         page = 1
+        resolved_date = stat_date
         while page <= 100:  # 防失控上限（749 只 / 每页 10 ≈ 75 页）
             payload = self.szse.get_json(
                 _SZSE_URL, params={'SHOWTYPE': 'JSON', 'CATALOGID': '1945',
@@ -130,7 +131,13 @@ class EtfScaleManager:
             data = payload[0] if isinstance(payload, list) and payload else None
             if not data:
                 break
-            rows = parse_szse_rows(data.get('data') or [], stat_date)
+            # T-08：校验深交所快照副标题内真实报表日期，避免非交易日/未刷新时误存为请求日
+            if page == 1:
+                subname = str((data.get('metadata') or {}).get('subname') or '')
+                m_dt = re.search(r'(\d{4})-(\d{2})-(\d{2})', subname)
+                if m_dt:
+                    resolved_date = f'{m_dt.group(1)}{m_dt.group(2)}{m_dt.group(3)}'
+            rows = parse_szse_rows(data.get('data') or [], resolved_date)
             all_rows.extend(rows)
             total = int(data.get('metadata', {}).get('recordcount') or 0)
             fetched = page * int(data.get('metadata', {}).get('pagesize') or 10)
@@ -161,7 +168,7 @@ class EtfScaleManager:
                      if last else end - timedelta(days=self.backfill_days))
         stats: Dict[str, Any] = {
             'start': start.strftime('%Y%m%d'), 'end': end.strftime('%Y%m%d'),
-            'sse_days': 0, 'sse_rows': 0, 'szse_rows': 0, 'errors': [],
+            'sse_days': 0, 'sse_rows': 0, 'szse_rows': 0, 'rows': 0, 'errors': [],
         }
         result: Dict[str, Any] = {'success': True, 'stats': stats, 'errors': stats['errors']}
         try:
@@ -194,28 +201,50 @@ class EtfScaleManager:
                     mark_blocked(result, e, f'官网风控急停（szse 快照，已入库数据保留）: {e}')
                 except Exception as e:
                     stats['errors'].append(f'szse: {e}')
-            # F2（方案 V1.0 §F2）：自报数据日（etf_scale_daily 当日 max），供编排层数据日校验
+            # F2 + T-04：分交易所查最新日期，消除沪市掩盖深市断连的假绿灯
+            sse_max = szse_max = None
             try:
-                r = self.db.execute_query('SELECT MAX(trade_date) AS mx FROM etf_scale_daily')
-                stats['data_date_max'] = str(r[0]['mx']) if r and r[0].get('mx') else None
+                by_ex = self.db.execute_query(
+                    'SELECT exchange, MAX(trade_date) AS mx FROM etf_scale_daily GROUP BY exchange')
+                ex_map = {str(x.get('exchange') or '').lower(): str(x.get('mx'))
+                          for x in (by_ex or []) if x.get('mx')}
+                sse_max = ex_map.get('sse')
+                szse_max = ex_map.get('szse')
+                stats['sse_max_date'] = sse_max
+                stats['szse_max_date'] = szse_max
+                if sse_max and szse_max:
+                    stats['data_date_max'] = min(sse_max, szse_max)
+                else:
+                    r = self.db.execute_query('SELECT MAX(trade_date) AS mx FROM etf_scale_daily')
+                    stats['data_date_max'] = str(r[0]['mx']) if r and r[0].get('mx') else None
             except Exception:
                 stats['data_date_max'] = None
         except ReviewBlockedError as e:
             mark_blocked(result, e, f'风控急停: {e}')
         finally:
+            stats['rows'] = int(stats.get('sse_rows') or 0) + int(stats.get('szse_rows') or 0)
             stats['duration'] = round((datetime.now() - started).total_seconds(), 1)
             if result.get('blocked'):
                 result['success'] = False  # 急停轮不视为成功（已入库分区保留，余下待补）
+            elif stats['errors']:
+                # T-04：任一交易所（如深市 3 次 RemoteDisconnected）报错不得报完全成功
+                result['partial'] = stats['rows'] > 0
+                result['success'] = False
             if write_report:
                 lines = [
                     f"- 区间：{stats['start']} ~ {stats['end']}；上交所 {stats['sse_days']} 日"
-                    f" {stats['sse_rows']} 行；深交所快照 {stats['szse_rows']} 行",
+                    f" {stats['sse_rows']} 行（最新 {stats.get('sse_max_date') or '—'}）；"
+                    f"深交所快照 {stats['szse_rows']} 行（最新 {stats.get('szse_max_date') or '—'}）",
                     '- 口径：份额单位万份；上交所 STAT_DATE 幂等可回补；深交所仅当日'
                     '快照（历史靠每日增量积累）；份额日变化=申赎方向代理',
                 ]
                 lines.extend(f"- 错误：{e}" for e in stats['errors'][:5])
+                report_status = (
+                    '成功' if result['success']
+                    else ('部分完成（有交易所失败待补）' if result.get('partial') else '失败')
+                )
                 result['report_path'] = write_review_report(
                     'ETF 份额同步报告', 'etf_scale_sync_report',
-                    '成功' if result['success'] else '失败', lines,
+                    report_status, lines,
                     duration_seconds=stats['duration'])
         return result

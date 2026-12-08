@@ -265,8 +265,10 @@ class FinancialPdfManager:
                 continue
             if not init_mode and year_from is None:
                 if last_stat is not None:
-                    # 增量：只采报告期晚于进度的新财报
-                    if period_end <= last_stat:
+                    # V1.3 P0-Hotfix (E5)：废止“period_end <= last_stat 一律永不回查”的盲区；
+                    # 对近两年内旧报告期的更正/修订版（is_revision=True）放行重查，仅跳过未修订的旧期
+                    is_recent_revision = bool(_revision) and (period_end.year >= last_stat.year - 2)
+                    if period_end <= last_stat and not is_recent_revision:
                         continue
                 elif self.recent_years <= 0:
                     # 无进度回补（仅在未启用近N年窗口时按 backfill_years 收窄）

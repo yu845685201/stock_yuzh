@@ -19,6 +19,11 @@ from typing import Any, Dict, Optional
 from ..analysis.data_reader import DataReader
 from ..database.connection import DatabaseConnection
 from .aggregator import ReviewAggregator
+from .readiness_gate import (
+    ReviewDataNotReadyError,
+    ReviewReadinessGate,
+    readiness_banner_blocks,
+)
 from .renderer import blocks_to_html, blocks_to_markdown
 from .sections import conclusion, fundamentals, market_env, sector_mainline, sentiment, stock_movers
 from .sections import yesterday_review
@@ -117,6 +122,10 @@ def _homepage_bits(agg: Dict[str, Any]) -> list:
     if zq2000.get('change_rate') is not None and hs300.get('change_rate') is not None:
         reads.append(f"中证 2000 涨 {zq2000['change_rate']:+.2f}%，"
                      f"沪深 300 涨 {hs300['change_rate']:+.2f}%")
+    # 上证拆分前后背离提示（含科创 000001 vs 剔科创 990001，仅显著背离/位置背离时出现）
+    sse_split = env.get('sse_split') or {}
+    if sse_split.get('available') and sse_split.get('lede_note'):
+        reads.append(str(sse_split['lede_note']))
     # 昨日涨停股今日续板（feedback 分桶行合计 + 停牌缺行 = 昨日涨停总数；
     # 「合计」行是分桶行的汇总，求和时须剔除——否则双计）
     fb = me.get('feedback') or {}
@@ -224,18 +233,42 @@ class ReviewReportGenerator:
         self.output_dir = Path(out_dir) if Path(out_dir).is_absolute() else root / out_dir
 
     def generate(self, as_of: Optional[str] = None,
-                 output_dir: Optional[str] = None) -> Dict[str, Any]:
-        """生成报告；返回 {md_path, html_path, meta_path, as_of, duration_seconds}"""
+                 output_dir: Optional[str] = None,
+                 allow_partial: bool = False) -> Dict[str, Any]:
+        """生成报告；返回 {md_path, html_path, meta_path, as_of, duration_seconds, readiness}"""
         started = time.time()
         out_dir = Path(output_dir) if output_dir else self.output_dir
         out_dir.mkdir(parents=True, exist_ok=True)
 
+        review_cfg = self.config.get('review') or {}
+        gate_cfg = review_cfg.get('readiness_gate') or {}
+        gate_enabled = bool(gate_cfg.get('enabled', True))
+
         reader = DataReader(self.config_manager)
         survivor_bias = None
+        readiness: Optional[Dict[str, Any]] = None
         try:
             as_of = reader.resolve_as_of(as_of)
+            # 兜底确保「上证剔科创」衍生指数在 as_of 已落库（独立重算原则：即使跳过
+            # analyze run --chain daily_review 直接出报，也不缺当日拆分数据）
+            self._ensure_derived_index(reader, as_of)
+            # T-11：前置数据就绪度门禁——L0 阻断默认拒出报告，allow_partial=True 仅允许输出
+            # BLOCKED 草稿（不落缓存、不落预测表）
+            if gate_enabled:
+                gate = ReviewReadinessGate(reader, self.config)
+                readiness = gate.evaluate(as_of)
+                if readiness.get('level') == 'BLOCKED' and not allow_partial:
+                    reasons_txt = '；'.join(readiness.get('blocked_reasons') or [])
+                    raise ReviewDataNotReadyError(
+                        f'锚定日 {as_of} 核心行情数据未就绪（BLOCKED），已拒绝生成正式复盘报告：'
+                        f'{reasons_txt}（如确需排查草稿，请加 --allow-partial）',
+                        readiness=readiness,
+                    )
+            is_blocked_draft = bool(readiness and readiness.get('level') == 'BLOCKED')
             aggregator = ReviewAggregator(reader, self.config)
-            agg = aggregator.aggregate(as_of)
+            agg = aggregator.aggregate(as_of, use_cache=not is_blocked_draft)
+            if readiness is not None:
+                agg['readiness'] = readiness
             # P4-3（B4）：幸存者偏差量化（meta 披露，不进报告正文/缓存）
             try:
                 survivor_bias = reader.survivor_pool_stats(as_of)
@@ -244,10 +277,14 @@ class ReviewReportGenerator:
         finally:
             reader.close()
 
-        # 预期落库 + 核验落库（四期方案 §1；写库失败不影响报告输出）
-        self._persist_prediction_and_verification(as_of, agg)
+        # T-11/T-14：BLOCKED 草稿严禁污染预测/核验表；PROVISIONAL/READY 正常落库且支持升级
+        is_blocked_draft = bool(readiness and readiness.get('level') == 'BLOCKED')
+        if not is_blocked_draft:
+            self._persist_prediction_and_verification(as_of, agg, readiness=readiness)
+        else:
+            logger.warning(f'BLOCKED 草稿模式 ({as_of})：已跳过 review_prediction_daily 落库')
 
-        blocks = self._render_blocks(agg, self.config.get('review') or {})
+        blocks = self._render_blocks(agg, review_cfg)
         md_text = blocks_to_markdown(blocks)
         html_text = blocks_to_html(f'每日复盘 {self._fmt_date(as_of)}', blocks)
 
@@ -268,7 +305,11 @@ class ReviewReportGenerator:
             'generated_at': datetime.now().isoformat(timespec='seconds'),  # 仅 meta，不进正文
             'duration_seconds': round(duration, 1),
             'output_dir': str(out_dir),
+            'data_fingerprint': agg.get('data_fingerprint'),
+            'readiness_level': (readiness or {}).get('level', 'READY'),
         }
+        if readiness is not None:
+            meta['readiness'] = readiness
         cross = ((agg.get('movers') or {}).get('data') or {}).get('cross_check')
         if cross:
             meta['cross_check'] = cross
@@ -286,10 +327,11 @@ class ReviewReportGenerator:
             meta['indicator_parity'] = ind_parity
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2),
                              encoding='utf-8')
-        logger.info(f'复盘报告已生成: {md_path}（{duration:.1f}s）')
+        logger.info(f'复盘报告已生成: {md_path}（{duration:.1f}s，readiness={meta["readiness_level"]}）')
         return {'md_path': str(md_path), 'html_path': str(html_path),
                 'meta_path': str(meta_path), 'as_of': as_of,
-                'duration_seconds': round(duration, 1)}
+                'duration_seconds': round(duration, 1),
+                'readiness': readiness}
 
     # ------------------------------------------------------------------ 章节组装
 
@@ -306,6 +348,7 @@ class ReviewReportGenerator:
                      f"面板 {agg.get('panel_rows', 0)} 行）；"
                      f"上一交易日 {agg.get('prev_date') or '—'}。"},
             *generator_lede(agg),
+            *readiness_banner_blocks(agg.get('readiness')),
             *yesterday_review.build(agg.get('verification') or {}),
             {'type': 'note',
              'text': '本报告指标由报告层基于库内日K独立重算（不依赖当日链运行）；'
@@ -358,17 +401,51 @@ class ReviewReportGenerator:
                                    '（与链同一实现，跑链后可交叉校验）'})
         return blocks
 
-    def _persist_prediction_and_verification(self, as_of: str, agg: Dict[str, Any]) -> None:
+    def _persist_prediction_and_verification(
+        self, as_of: str, agg: Dict[str, Any],
+        readiness: Optional[Dict[str, Any]] = None,
+    ) -> None:
         """预期落库（当日）+ 核验落库（对昨日的核验结果）。
 
-        失败仅告警不阻塞报告生成——落库服务闭环战绩，报告正文数据独立于落库。
-        连接为按操作上下文管理（连接池），无需手动关闭。
+        T-14 生命周期：
+        - BLOCKED 草稿不得调用此方法（已在 generate() 拦截）；
+        - PROVISIONAL / DEGRADED_NOTE / READY 写入 ``readiness_level`` 与 ``data_fingerprint``；
+        - 若同日此前落盘为 ``PROVISIONAL``，在下一交易日 09:25 开盘前数据补齐后允许升级覆盖为 ``READY``/``FINAL``；
+          若此前已落盘为 ``READY``/``FINAL`` 且新产物降级为 ``PROVISIONAL``，拒绝反向降级覆盖。
         """
         try:
+            level = str((readiness or {}).get('level') or 'READY')
+            if level == 'BLOCKED':
+                return
+            fp = agg.get('data_fingerprint')
             pred = build_predictions(agg, self.config.get('review') or {})
             db = DatabaseConnection(self.config_manager)
             db.ensure_review_tables()   # 新表建表兜底（幂等；同 SentimentMetricsManager 模式）
-            db.upsert_review_prediction(as_of, pred)
+            existing = None
+            try:
+                existing = db.fetch_review_prediction_meta(as_of)
+            except Exception:
+                existing = None
+            if existing:
+                old_level = str(existing.get('readiness_level') or 'READY')
+                # 防止已定稿终版被后续暂定稿反向降级覆盖
+                if old_level in ('READY', 'FINAL') and level == 'PROVISIONAL':
+                    logger.info(f'预测表({as_of})已为终版({old_level})，跳过 PROVISIONAL 反向覆盖')
+                    return
+                # 暂定稿升级终稿：检查下一交易日 09:25 截止窗口（若超过次日 09:25 则告警但仍保留历史回补能力）
+                next_td = agg.get('next_trade_date')
+                if old_level == 'PROVISIONAL' and level in ('READY', 'DEGRADED_NOTE') and next_td:
+                    try:
+                        cutoff_dt = datetime.strptime(f'{next_td}0925', '%Y%m%d%H%M')
+                        if datetime.now() > cutoff_dt:
+                            logger.warning(
+                                f'预测表({as_of}) PROVISIONAL→{level} 升级发生在次日开盘({next_td} 09:25)之后，'
+                                f'仅作事后修订留痕'
+                            )
+                    except Exception:
+                        pass
+            db.upsert_review_prediction(as_of, pred, readiness_level=level,
+                                        data_fingerprint=fp)
             ver = agg.get('verification')
             # AggregationResult（dataclass）非 dict：用属性访问判断
             if ver is not None and getattr(ver, 'available', False) \
@@ -376,6 +453,25 @@ class ReviewReportGenerator:
                 db.upsert_review_verification(as_of, agg.get('prev_date'), ver.data)
         except Exception as e:
             logger.warning(f'预期/核验落库失败（不影响报告输出）: {e}')
+
+    def _ensure_derived_index(self, reader: DataReader, as_of: str) -> None:
+        """若配置启用上证拆分对比且 trade_index_info 缺 as_of 当日衍生指数行，自动幂等补齐。"""
+        review_cfg = self.config.get('review') or {}
+        cmp_cfg = review_cfg.get('sse_split_compare') or {}
+        if cmp_cfg and not bool(cmp_cfg.get('enabled', True)):
+            return
+        ts_code = str(cmp_cfg.get('stripped_code') or 'sh.990001')
+        try:
+            rows = reader._query(
+                'SELECT 1 FROM trade_index_info WHERE ts_code = %s AND trade_date = %s LIMIT 1',
+                (ts_code, as_of),
+            )
+            if rows:
+                return
+            from ..sync.derived_index_manager import SseExStarIndexBuilder
+            SseExStarIndexBuilder(self.config_manager).ensure_up_to_date(as_of)
+        except Exception as e:  # noqa: BLE001 —— 兜底失败不阻断报告输出
+            logger.warning(f'衍生指数 {ts_code} 兜底补算失败（不影响出报）: {e!r}')
 
     @staticmethod
     def _fmt_date(ymd: str) -> str:

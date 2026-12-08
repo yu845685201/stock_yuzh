@@ -33,6 +33,7 @@ import io
 import logging
 import struct
 import zipfile
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .http_collector_base import HttpCollectorBase, ReviewBlockedError
@@ -55,7 +56,7 @@ _MARKETS = ('sh', 'sz', 'bj')
 
 
 class TdxOfficialSource(HttpCollectorBase):
-    """通达信官网盘后包：单方法 fetch_daily_package（每交易日 1 请求）"""
+    """通达信官网盘后包：单方法 fetch_daily_package（每交易日 1 请求，支持本地 zip 缓存复用）"""
 
     def __init__(self, config: Dict[str, Any]):
         review = (config or {}).get('review_sync', {}) or {}
@@ -65,9 +66,29 @@ class TdxOfficialSource(HttpCollectorBase):
             referer='https://www.tdx.com.cn/',
             blocked_error_class=TdxOfficialBlockedError,
         )
+        raw_cache_dir = review.get('tdx_official_cache_dir')
+        self.cache_dir: Optional[Path] = self._resolve_cache_dir(raw_cache_dir)
 
-    def fetch_daily_package(self, ymd: str) -> List[Dict[str, Any]]:
-        """下载并解析指定交易日盘后包 → 沪深北全量行（含指数行已剔除）。
+    @staticmethod
+    def _resolve_cache_dir(raw_cache_dir: Any) -> Optional[Path]:
+        if not raw_cache_dir:
+            return None
+        p = Path(str(raw_cache_dir))
+        if p.is_absolute():
+            return p
+        from ..sync.report_writer import resolve_repo_root
+        return resolve_repo_root() / p
+
+    def get_cache_path(self, ymd: str) -> Optional[Path]:
+        if self.cache_dir is None:
+            return None
+        ymd_norm = str(ymd).replace('-', '')
+        if len(ymd_norm) != 8 or not ymd_norm.isdigit():
+            return None
+        return self.cache_dir / f'{ymd_norm}.zip'
+
+    def fetch_daily_package(self, ymd: str, use_cache: bool = True) -> List[Dict[str, Any]]:
+        """下载（或复用本地缓存）并解析指定交易日盘后包 → 沪深北全量行（含指数行已剔除）。
 
         Returns:
             行 dict 列表：{market, code, name, prev_close, open, high, low,
@@ -80,13 +101,33 @@ class TdxOfficialSource(HttpCollectorBase):
         ymd = str(ymd).replace('-', '')
         if len(ymd) != 8 or not ymd.isdigit():
             raise ValueError(f'非法交易日: {ymd}，应为 yyyyMMdd')
+
+        cache_path = self.get_cache_path(ymd) if use_cache else None
+        if cache_path is not None and cache_path.exists() and cache_path.stat().st_size > 0:
+            try:
+                rows = parse_package(cache_path.read_bytes(), ymd)
+                logger.info(f'命中本地盘后包缓存: {cache_path} ({len(rows)} 行)')
+                return rows
+            except Exception as e:
+                logger.warning(f'本地盘后包缓存损坏，将重新下载 ({cache_path}): {e}')
+
         resp = self._request('GET', PACKAGE_URL.format(ymd=ymd),
                              expect_json=False, allow_status=(404,))
         if resp.status_code == 404:
             raise ValueError(
                 f'盘后包 {ymd} 未发布（HTTP 404；非交易日或当日尚未出包，'
                 '通常收盘后数小时发布）')
-        return parse_package(resp.content, ymd)
+        rows = parse_package(resp.content, ymd)
+        if cache_path is not None:
+            try:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path = cache_path.with_suffix('.zip.tmp')
+                tmp_path.write_bytes(resp.content)
+                tmp_path.replace(cache_path)
+                logger.info(f'盘后包已缓存至本地: {cache_path} ({len(resp.content)} 字节)')
+            except Exception as e:
+                logger.warning(f'盘后包写本地缓存失败（不影响本次解析）: {e}')
+        return rows
 
 
 class TdxOfficialBlockedError(ReviewBlockedError):

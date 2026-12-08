@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import datetime
@@ -36,6 +37,7 @@ _FEED_URL = 'https://zhibo.sina.com.cn/api/zhibo/feed'
 _FEED_PARAMS = {'zhibo_id': '152', 'tag_id': '0', 'dire': 'f', 'dpc': 1}
 _SOURCE_NAME = 'sina_7x24'
 _CURSOR_KEY = 'news_telegraph'
+_GAPS_CURSOR_KEY = 'news_telegraph_gaps'
 
 _TITLE_RE = re.compile(r'【([^】]{1,60})】')
 
@@ -84,59 +86,105 @@ class NewsTelegraphManager:
         news_cfg = review.get('news') or {}
         self.page_size = int(news_cfg.get('page_size', 50))
         self.default_pages = int(news_cfg.get('max_pages', 5))
+        self.catchup_max_pages = int(news_cfg.get('catchup_max_pages', 20))
         self.collector = HttpCollectorBase(
             self.config, source_name=_SOURCE_NAME,
             interval_seconds=float(news_cfg.get('interval',
                                                 review.get('sina_interval', 1.0))),
             referer='https://finance.sina.com.cn/7x24/')
 
+    def _record_news_gap(self, low_exclusive: int, high_exclusive: int) -> List[Dict[str, Any]]:
+        """T-03：持久化未追平的快讯 ID 断档区间，供后续核验/回补，防止游标静默跳过。"""
+        raw = self.db.get_cursor(_SOURCE_NAME, _GAPS_CURSOR_KEY)
+        gaps: List[Dict[str, Any]] = []
+        if raw:
+            try:
+                loaded = json.loads(raw)
+                if isinstance(loaded, list):
+                    gaps = loaded
+            except Exception:
+                gaps = []
+        gaps.append({
+            'from_exclusive': int(low_exclusive),
+            'to_exclusive': int(high_exclusive),
+            'detected_at': datetime.now().isoformat(timespec='seconds'),
+        })
+        # 保留最近 20 个未闭区间避免超出 cursor_value 长度
+        trimmed = gaps[-10:]
+        val = json.dumps(trimmed, ensure_ascii=False)
+        if len(val) > 195:
+            val = json.dumps(trimmed[-2:], ensure_ascii=False)[:195]
+        self.db.set_cursor(_SOURCE_NAME, _GAPS_CURSOR_KEY, val)
+        return trimmed
+
     def execute(self, pages: Optional[int] = None, dry_run: bool = False,
                 write_report: bool = True) -> Dict[str, Any]:
-        """增量采集（缺省抓最新页直到游标之下；`pages` 显式页数用于首采/回补；
-        dry_run 只输出执行参数不请求不写库）"""
+        """增量采集（T-03 游标安全水闸：有旧游标时自动扩展追赶至 catchup_max_pages，
+        若仍未追平则持久化断档区间并标 partial，避免静默跳段丢数）。"""
         started = datetime.now()
-        pages = max(1, int(pages or self.default_pages))
+        explicit_pages = pages is not None
+        base_pages = max(1, int(pages or self.default_pages))
+        catchup_limit = max(base_pages, int(getattr(self, 'catchup_max_pages', 20)))
         last_id = self.db.get_cursor(_SOURCE_NAME, _CURSOR_KEY)
+        max_pages = base_pages if (explicit_pages or last_id is None) else catchup_limit
         stats: Dict[str, Any] = {'pages': 0, 'items': 0, 'rows': 0,
                                  'cursor_before': last_id, 'cursor_after': None,
-                                 'latest_time': None}
-        result: Dict[str, Any] = {'success': True, 'stats': stats, 'errors': [],
-                                  'dry_run': dry_run}
+                                 'latest_time': None, 'caught_up': last_id is None,
+                                 'gap_unclosed': None}
+        result: Dict[str, Any] = {'success': True, 'partial': False, 'stats': stats,
+                                  'errors': [], 'dry_run': dry_run}
         newest_id: Optional[int] = None
+        oldest_id_seen: Optional[int] = None
+        caught_up = last_id is None
         if dry_run:
             result['duration'] = (datetime.now() - started).total_seconds()
             return result
         try:
-            for page in range(1, pages + 1):
+            for page in range(1, max_pages + 1):
                 stats['pages'] = page
                 payload = self.collector.get_json(
                     _FEED_URL, params={**_FEED_PARAMS, 'page': page,
                                        'page_size': self.page_size})
                 rows = parse_feed(payload)
                 if not rows:
+                    caught_up = True
                     break
                 stats['items'] += len(rows)
                 # 只入比游标新的行（id 数值递增；历史行幂等 upsert 亦无害）
                 fresh = [r for r in rows
-                         if last_id is None or int(r['news_id']) > int(last_id)]
+                         if last_id is None or _safe_int(r['news_id']) > int(last_id)]
                 if fresh:
                     self.db.upsert_news_telegraph(fresh)
                     stats['rows'] += len(fresh)
+                page_ids: List[int] = []
                 for r in rows:
-                    try:
-                        nid = int(r['news_id'])
-                    except ValueError:
+                    nid = _safe_int(r['news_id'])
+                    if nid <= 0:
                         continue
+                    page_ids.append(nid)
                     newest_id = nid if newest_id is None else max(newest_id, nid)
+                    oldest_id_seen = nid if oldest_id_seen is None else min(oldest_id_seen, nid)
                     stats['latest_time'] = max(stats['latest_time'] or '',
                                                r.get('publish_time') or '')
-                # 翻页终止：本页最老一行已不新于游标（增量追平）
-                if last_id is not None and all(
-                        _safe_int(r['news_id']) <= int(last_id) for r in rows):
+                # 翻页终止：本页最老一行已不新于旧游标（增量连续追平）
+                if last_id is not None and page_ids and min(page_ids) <= int(last_id):
+                    caught_up = True
                     break
+            stats['caught_up'] = caught_up
             if newest_id is not None:
                 self.db.set_cursor(_SOURCE_NAME, _CURSOR_KEY, str(newest_id))
                 stats['cursor_after'] = str(newest_id)
+            if last_id is not None and not caught_up and oldest_id_seen is not None and oldest_id_seen > int(last_id):
+                self._record_news_gap(int(last_id), oldest_id_seen)
+                stats['gap_unclosed'] = {
+                    'from_exclusive': int(last_id),
+                    'to_exclusive': oldest_id_seen,
+                }
+                result['partial'] = True
+                result['success'] = False
+                result['errors'].append(
+                    f'快讯翻满 {stats["pages"]} 页仍未追平旧游标 {last_id}'
+                    f'（最老仅到 {oldest_id_seen}），断档区间已持久化待补')
         except Exception as e:
             result['success'] = False
             result['errors'].append(repr(e))

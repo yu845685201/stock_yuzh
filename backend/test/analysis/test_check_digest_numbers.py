@@ -12,14 +12,7 @@ from pathlib import Path
 
 import pytest
 
-_SCRIPT = Path.home() / ".workbuddy" / "skills" / "stock-analysis-chain" / \
-    "scripts" / "check_digest_numbers.py"
-
-pytestmark = pytest.mark.skipif(not _SCRIPT.exists(),
-                                reason="check_digest_numbers.py 不存在（skill 未安装）")
-
-sys.path.insert(0, str(_SCRIPT.parent))
-import check_digest_numbers as cdn  # noqa: E402
+from src.review import check_digest as cdn
 
 
 @pytest.fixture

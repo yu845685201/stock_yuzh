@@ -495,6 +495,30 @@ class ReviewDaoMixin:
                 cursor.execute("ALTER TABLE news_telegraph "
                                "ADD COLUMN IF NOT EXISTS update_time TIMESTAMP "
                                "DEFAULT CURRENT_TIMESTAMP")
+                # T-08/T-09：overseas_market_daily 增 observed_at（区分抓取时间与真实报价日）
+                cursor.execute("ALTER TABLE overseas_market_daily "
+                               "ADD COLUMN IF NOT EXISTS observed_at TIMESTAMPTZ")
+                # T-14：review_prediction_daily 增 readiness_level/data_fingerprint 支持暂定稿升级终稿
+                cursor.execute("ALTER TABLE review_prediction_daily "
+                               "ADD COLUMN IF NOT EXISTS readiness_level VARCHAR(24) DEFAULT 'READY'")
+                cursor.execute("ALTER TABLE review_prediction_daily "
+                               "ADD COLUMN IF NOT EXISTS data_fingerprint VARCHAR(32)")
+                # V1.3 P0-Hotfix / E04：base_financial_report 增源权威序与历史回测安全标记
+                cursor.execute("ALTER TABLE base_financial_report "
+                               "ADD COLUMN IF NOT EXISTS value_source VARCHAR(32) DEFAULT 'ths_legacy'")
+                cursor.execute("ALTER TABLE base_financial_report "
+                               "ADD COLUMN IF NOT EXISTS historical_asof_safe BOOLEAN NOT NULL DEFAULT FALSE")
+                # V1.3 E03.3：stock_valuation_daily 增输入清单哈希与重述状态追踪列
+                cursor.execute("ALTER TABLE stock_valuation_daily "
+                               "ADD COLUMN IF NOT EXISTS financial_input_hash CHAR(64)")
+                cursor.execute("ALTER TABLE stock_valuation_daily "
+                               "ADD COLUMN IF NOT EXISTS pe_ttm_status VARCHAR(32)")
+                cursor.execute("ALTER TABLE stock_valuation_daily "
+                               "ADD COLUMN IF NOT EXISTS pb_status VARCHAR(32)")
+                cursor.execute("ALTER TABLE stock_valuation_daily "
+                               "ADD COLUMN IF NOT EXISTS visibility_mode VARCHAR(32)")
+                cursor.execute("ALTER TABLE stock_valuation_daily "
+                               "ADD COLUMN IF NOT EXISTS ttm_drift_meta JSONB")
                 # 披露日 COALESCE 回填的查询路径索引（回填实测教训：34.6 万财报行 ×
                 # 公告相关子查询，无此索引时单次回填可达小时级/更久）
                 cursor.execute("CREATE INDEX IF NOT EXISTS idx_announcement_ts_date "
@@ -647,71 +671,222 @@ class ReviewDaoMixin:
     # ---------- 财报指标 ----------
 
     def upsert_financial_reports(self, rows: List[Dict[str, Any]]) -> int:
+        """旧主表写入（V1.3 E04.2 源权威序保护：verified_disclosure(3) > tdx_gpcw_pack(2) > ths_legacy(1)）。
+
+        低优先级来源（如常规 ths_finance 同步）禁止覆盖高优先级来源（如 tdx_gpcw_pack 修复值）
+        已写入的非空数值，仅允许填补 NULL 缺口；同级或更高级来源可刷新数值并更新 value_source。
+        """
         if not rows:
             return 0
-        sql = """
+        rank_expr = (
+            "CASE {col} "
+            "WHEN 'verified_disclosure' THEN 3 "
+            "WHEN 'tdx_gpcw_pack' THEN 2 "
+            "ELSE 1 END"
+        )
+        new_ge_old = f"({rank_expr.format(col='EXCLUDED.value_source')} >= {rank_expr.format(col='COALESCE(base_financial_report.value_source, $$ths_legacy$$)')})"
+        val_cols = ('revenue', 'revenue_yoy', 'net_profit', 'net_profit_yoy', 'roe',
+                    'gross_margin', 'operate_cashflow', 'eps', 'net_assets')
+        set_cols = ',\n            '.join(
+            f"{c} = CASE WHEN {new_ge_old} THEN COALESCE(EXCLUDED.{c}, base_financial_report.{c}) "
+            f"ELSE COALESCE(base_financial_report.{c}, EXCLUDED.{c}) END"
+            for c in val_cols
+        )
+        sql = f"""
         INSERT INTO base_financial_report
         (ts_code, stat_date, revenue, revenue_yoy, net_profit, net_profit_yoy, roe,
-         gross_margin, operate_cashflow, eps, net_assets, disclosure_date)
+         gross_margin, operate_cashflow, eps, net_assets, disclosure_date,
+         value_source, historical_asof_safe)
         VALUES (%(ts_code)s, %(stat_date)s, %(revenue)s, %(revenue_yoy)s, %(net_profit)s,
                 %(net_profit_yoy)s, %(roe)s, %(gross_margin)s, %(operate_cashflow)s,
-                %(eps)s, %(net_assets)s, %(disclosure_date)s)
+                %(eps)s, %(net_assets)s, %(disclosure_date)s,
+                %(value_source)s, %(historical_asof_safe)s)
         ON CONFLICT (ts_code, stat_date)
         DO UPDATE SET
-            revenue = COALESCE(EXCLUDED.revenue, base_financial_report.revenue),
-            revenue_yoy = COALESCE(EXCLUDED.revenue_yoy, base_financial_report.revenue_yoy),
-            net_profit = COALESCE(EXCLUDED.net_profit, base_financial_report.net_profit),
-            net_profit_yoy = COALESCE(EXCLUDED.net_profit_yoy, base_financial_report.net_profit_yoy),
-            roe = COALESCE(EXCLUDED.roe, base_financial_report.roe),
-            gross_margin = COALESCE(EXCLUDED.gross_margin, base_financial_report.gross_margin),
-            operate_cashflow = COALESCE(EXCLUDED.operate_cashflow, base_financial_report.operate_cashflow),
-            eps = COALESCE(EXCLUDED.eps, base_financial_report.eps),
-            net_assets = COALESCE(EXCLUDED.net_assets, base_financial_report.net_assets),
+            {set_cols},
             disclosure_date = COALESCE(EXCLUDED.disclosure_date, base_financial_report.disclosure_date),
+            value_source = CASE WHEN {new_ge_old} THEN EXCLUDED.value_source
+                                ELSE base_financial_report.value_source END,
+            historical_asof_safe = CASE WHEN {new_ge_old} THEN EXCLUDED.historical_asof_safe
+                                        ELSE base_financial_report.historical_asof_safe END,
             update_time = NOW()
         """
-        return self.execute_batch(sql, [self._strip(r) for r in rows])
+        prepared = []
+        for r in rows:
+            item = self._strip(r)
+            item.setdefault('value_source', 'ths_legacy')
+            item.setdefault('historical_asof_safe', False)
+            prepared.append(item)
+        return self.execute_batch(sql, prepared)
+
+    def project_gpcw_to_base_financial_report(
+        self, periods: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        """V1.3 P0-Hotfix (P0-4 / E04)：受控兼容投射——将已校验的 tdx_gpcw 版本行回填旧主表。
+
+        - 修复被 THS 最新股本错乘污染的历史 net_assets 与 operate_cashflow（如 688110）；
+        - 补齐旧主表全空的 gross_margin 与 20260930 等缺失报告期；
+        - 明确标 value_source='tdx_gpcw_pack'、historical_asof_safe=FALSE，
+          使其受源权威序保护（防下一次 THS 覆写），同时被严格隔离在历史未更正回测之外。
+        """
+        where_period = ''
+        params: Tuple[Any, ...] = ()
+        if periods:
+            where_period = 'AND stat_date = ANY(%s)'
+            params = (list(periods),)
+        sql = f"""
+        WITH latest_gpcw AS (
+            SELECT DISTINCT ON (ts_code, stat_date)
+                ts_code, stat_date, revenue, revenue_yoy, net_profit, net_profit_yoy,
+                roe, gross_margin, operate_cashflow, eps, net_assets
+            FROM financial_report_version
+            WHERE source = 'tdx_gpcw'
+              {where_period}
+            ORDER BY ts_code, stat_date, update_time DESC, first_observed_at DESC
+        )
+        INSERT INTO base_financial_report
+        (ts_code, stat_date, revenue, revenue_yoy, net_profit, net_profit_yoy, roe,
+         gross_margin, operate_cashflow, eps, net_assets, disclosure_date,
+         value_source, historical_asof_safe)
+        SELECT ts_code, stat_date, revenue, revenue_yoy, net_profit, net_profit_yoy,
+               roe, gross_margin, operate_cashflow, eps, net_assets, NULL,
+               'tdx_gpcw_pack', FALSE
+        FROM latest_gpcw
+        ON CONFLICT (ts_code, stat_date)
+        DO UPDATE SET
+            revenue = CASE WHEN COALESCE(base_financial_report.value_source, 'ths_legacy') = 'verified_disclosure'
+                           THEN base_financial_report.revenue
+                           ELSE COALESCE(EXCLUDED.revenue, base_financial_report.revenue) END,
+            revenue_yoy = CASE WHEN COALESCE(base_financial_report.value_source, 'ths_legacy') = 'verified_disclosure'
+                               THEN base_financial_report.revenue_yoy
+                               ELSE COALESCE(EXCLUDED.revenue_yoy, base_financial_report.revenue_yoy) END,
+            net_profit = CASE WHEN COALESCE(base_financial_report.value_source, 'ths_legacy') = 'verified_disclosure'
+                              THEN base_financial_report.net_profit
+                              ELSE COALESCE(EXCLUDED.net_profit, base_financial_report.net_profit) END,
+            net_profit_yoy = CASE WHEN COALESCE(base_financial_report.value_source, 'ths_legacy') = 'verified_disclosure'
+                                  THEN base_financial_report.net_profit_yoy
+                                  ELSE COALESCE(EXCLUDED.net_profit_yoy, base_financial_report.net_profit_yoy) END,
+            roe = CASE WHEN COALESCE(base_financial_report.value_source, 'ths_legacy') = 'verified_disclosure'
+                       THEN base_financial_report.roe
+                       ELSE COALESCE(EXCLUDED.roe, base_financial_report.roe) END,
+            gross_margin = CASE WHEN COALESCE(base_financial_report.value_source, 'ths_legacy') = 'verified_disclosure'
+                                THEN base_financial_report.gross_margin
+                                ELSE COALESCE(EXCLUDED.gross_margin, base_financial_report.gross_margin) END,
+            operate_cashflow = CASE WHEN COALESCE(base_financial_report.value_source, 'ths_legacy') = 'verified_disclosure'
+                                    THEN base_financial_report.operate_cashflow
+                                    ELSE COALESCE(EXCLUDED.operate_cashflow, base_financial_report.operate_cashflow) END,
+            eps = CASE WHEN COALESCE(base_financial_report.value_source, 'ths_legacy') = 'verified_disclosure'
+                       THEN base_financial_report.eps
+                       ELSE COALESCE(EXCLUDED.eps, base_financial_report.eps) END,
+            net_assets = CASE WHEN COALESCE(base_financial_report.value_source, 'ths_legacy') = 'verified_disclosure'
+                              THEN base_financial_report.net_assets
+                              ELSE COALESCE(EXCLUDED.net_assets, base_financial_report.net_assets) END,
+            value_source = CASE WHEN COALESCE(base_financial_report.value_source, 'ths_legacy') = 'verified_disclosure'
+                                THEN 'verified_disclosure' ELSE 'tdx_gpcw_pack' END,
+            historical_asof_safe = CASE WHEN COALESCE(base_financial_report.value_source, 'ths_legacy') = 'verified_disclosure'
+                                        THEN base_financial_report.historical_asof_safe ELSE FALSE END,
+            update_time = NOW()
+        """
+        affected = self.execute_update(sql, params)
+        return {'projected_rows': affected, 'periods': periods or 'all'}
 
     def backfill_financial_disclosure_dates(self) -> int:
-        """披露日回填：disclosure_date = COALESCE(公告 ann_date, 官网 actual_disclosure_date)
+        """披露日回填（V1.3 P0-Hotfix E3 修复：按精确报告期别匹配，彻底废除 200 天盲目 MIN 错配）。
 
-        独立 UPDATE 步骤（方案 4.3 披露日口径：真实 pubDate 优先）。
-        公告匹配：定期报告/业绩快报公告发布于报告期结束后 200 天窗口内（跨期公告安全）；
-        官网匹配：base_disclosure_calendar 按 (ts_code, report_period) 精确对齐。
+        优先级：
+        1. announcement_daily 经前置分类器排除非正文（提示/问询/审核意见/摘要等）并解析出
+           精确 (ts_code, report_period) 对应的最早正式定期报告/业绩快报披露日；
+        2. base_disclosure_calendar 按 (ts_code, report_period) 精确对齐的 actual_disclosure_date；
+        3. financial_report_version (source='announcement', report_kind IN ('formal','express')) 精确匹配。
         """
-        return self.execute_update("""
-            WITH periods AS (
-                SELECT id, ts_code,
-                       to_date(substring(stat_date from 1 for 4) ||
+        from ..financial.document_classifier import DocRole, classify_announcement_title
+
+        ann_rows = self.execute_query("""
+            SELECT ts_code, ann_date, title, ann_type
+            FROM announcement_daily
+            WHERE ann_type IN ('定期报告', '业绩快报')
+              AND ann_date IS NOT NULL
+        """)
+        # 精确聚合 (ts_code, period_end) -> 最早正式正文/快报 ann_date
+        exact_map: Dict[Tuple[str, str], str] = {}
+        for r in ann_rows:
+            cls = classify_announcement_title(str(r.get('title') or ''), ann_type=r.get('ann_type'))
+            if cls.role not in (DocRole.FULL_REPORT, DocRole.EXPRESS) or not cls.period_end:
+                continue
+            ann_d = str(r['ann_date']).replace('-', '')[:8]
+            if len(ann_d) != 8 or ann_d <= cls.period_end:
+                continue
+            key = (str(r['ts_code']), cls.period_end)
+            prev = exact_map.get(key)
+            if prev is None or ann_d < prev:
+                exact_map[key] = ann_d
+
+        # 同步吸收 financial_report_version 已精确解析的公告行
+        ver_rows = self.execute_query("""
+            SELECT ts_code, stat_date,
+                   MIN(TO_CHAR(published_at AT TIME ZONE 'Asia/Shanghai', 'YYYYMMDD')) AS pub_d
+            FROM financial_report_version
+            WHERE source = 'announcement'
+              AND report_kind IN ('formal', 'express')
+              AND published_at IS NOT NULL
+            GROUP BY ts_code, stat_date
+        """)
+        for r in ver_rows:
+            sd = str(r['stat_date'] or '')[:8]
+            pd_s = str(r['pub_d'] or '')[:8]
+            if len(sd) == 8 and len(pd_s) == 8 and pd_s > sd:
+                key = (str(r['ts_code']), sd)
+                prev = exact_map.get(key)
+                if prev is None or pd_s < prev:
+                    exact_map[key] = pd_s
+
+        # 批量入临时表并关联 base_disclosure_calendar 精确更新 base_financial_report
+        with self.get_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("""
+                    CREATE TEMP TABLE _tmp_exact_disc (
+                        ts_code VARCHAR(20) NOT NULL,
+                        stat_date VARCHAR(8) NOT NULL,
+                        ann_date VARCHAR(8) NOT NULL,
+                        PRIMARY KEY (ts_code, stat_date)
+                    ) ON COMMIT DROP
+                """)
+                if exact_map:
+                    import psycopg2.extras
+                    psycopg2.extras.execute_values(
+                        cursor,
+                        "INSERT INTO _tmp_exact_disc (ts_code, stat_date, ann_date) VALUES %s",
+                        [(k[0], k[1], v) for k, v in exact_map.items()],
+                        page_size=2000,
+                    )
+                cursor.execute("""
+                    WITH norm AS (
+                        SELECT id, ts_code,
+                               substring(stat_date from 1 for 4) ||
                                CASE substring(stat_date from 5 for 2)
                                    WHEN '03' THEN '0331' WHEN '06' THEN '0630'
-                                   WHEN '09' THEN '0930' ELSE '1231' END,
-                               'YYYYMMDD') AS period_end
-                FROM base_financial_report
-            ),
-            backfill AS (
-                SELECT p.id,
-                       COALESCE(
-                           (SELECT MIN(a.ann_date)
-                            FROM announcement_daily a
-                            WHERE a.ts_code = p.ts_code
-                              AND a.ann_type IN ('定期报告', '业绩快报')
-                              AND a.ann_date IS NOT NULL
-                              AND to_date(a.ann_date, 'YYYYMMDD') > p.period_end
-                              AND to_date(a.ann_date, 'YYYYMMDD') <= p.period_end + 200),
-                           (SELECT c.actual_disclosure_date
-                            FROM base_disclosure_calendar c
-                            WHERE c.ts_code = p.ts_code
-                              AND c.report_period = to_char(p.period_end, 'YYYYMMDD'))
-                       ) AS disclosure_date
-                FROM periods p
-            )
-            UPDATE base_financial_report f
-            SET disclosure_date = b.disclosure_date
-            FROM backfill b
-            WHERE f.id = b.id
-              AND f.disclosure_date IS DISTINCT FROM b.disclosure_date
-        """)
+                                   WHEN '09' THEN '0930' ELSE '1231' END AS norm_period
+                        FROM base_financial_report
+                    ),
+                    matched AS (
+                        SELECT n.id,
+                               COALESCE(t.ann_date, c.actual_disclosure_date) AS new_disc
+                        FROM norm n
+                        LEFT JOIN _tmp_exact_disc t
+                               ON t.ts_code = n.ts_code AND t.stat_date = n.norm_period
+                        LEFT JOIN base_disclosure_calendar c
+                               ON c.ts_code = n.ts_code AND c.report_period = n.norm_period
+                    )
+                    UPDATE base_financial_report f
+                    SET disclosure_date = m.new_disc,
+                        update_time = NOW()
+                    FROM matched m
+                    WHERE f.id = m.id
+                      AND f.disclosure_date IS DISTINCT FROM m.new_disc
+                """)
+                updated = cursor.rowcount
+            conn.commit()
+        return int(updated or 0)
 
     def fetch_recent_financial_reports(self, periods: int = 8) -> List[Dict[str, Any]]:
         """每只股票最近 N 期财报（PE(TTM)/PB 自算输入）"""
@@ -734,14 +909,17 @@ class ReviewDaoMixin:
         """)
         return {r['ts_code']: float(r['total_share']) for r in rows}
 
-    def fetch_financial_reports_asof(self, as_of: str, periods: int = 8) -> List[Dict[str, Any]]:
-        """每只股票在 as_of 日**已披露**的最近 N 期财报（点时口径，估值历史回填用，开发项 A）。
+    def fetch_financial_reports_asof(
+        self, as_of: str, periods: int = 8, *,
+        allow_unverified_pack: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """每只股票在 as_of 日**已披露**的最近 N 期财报（点时口径）。
 
-        过滤 disclosure_date IS NOT NULL AND disclosure_date <= as_of——杜绝"目标日之后
-        才披露的财报"流入历史估值（前视偏差，探路 X-6：无此过滤时 as-of 20240628 可算 0 只）；
-        ROW_NUMBER 按 stat_date DESC 取前 N（与 fetch_recent_financial_reports 同构）。
-        对当日而言 as-of=当日，行为与 fetch_recent_financial_reports 等价（口径统一）。
+        V1.3 E04.1 历史回测隔离：当 allow_unverified_pack=False（严格历史回测场景）时，
+        仅返回 historical_asof_safe = TRUE 的行，阻止未核实原始披露版本的当前季度包快照
+        借首发公告日进入更正前的历史回测结果。
         """
+        safe_filter = '' if allow_unverified_pack else 'AND historical_asof_safe IS TRUE'
         return self.execute_query(f"""
             SELECT ts_code, stat_date, net_profit, net_assets FROM (
                 SELECT ts_code, stat_date, net_profit, net_assets,
@@ -749,6 +927,7 @@ class ReviewDaoMixin:
                 FROM base_financial_report
                 WHERE net_profit IS NOT NULL
                   AND disclosure_date IS NOT NULL AND disclosure_date <= %s
+                  {safe_filter}
             ) t WHERE rn <= {int(periods)}
         """, (as_of,))
 
@@ -797,8 +976,8 @@ class ReviewDaoMixin:
         """两融某日沪深分行数（限流方案 20261120 §4.2：以目标市场+日期为补采单位，
         已完整分区跳过、单所缺失只补单所；ts_code 前缀 sh./sz. 区分交易所）"""
         rows = self.execute_query(
-            "SELECT COUNT(*) FILTER (WHERE ts_code LIKE 'sh.%') AS sse, "
-            "COUNT(*) FILTER (WHERE ts_code LIKE 'sz.%') AS szse "
+            "SELECT COUNT(*) FILTER (WHERE ts_code LIKE 'sh.%%') AS sse, "
+            "COUNT(*) FILTER (WHERE ts_code LIKE 'sz.%%') AS szse "
             "FROM margin_trade_daily WHERE trade_date = %s",
             (trade_date,))
         r = rows[0] if rows else {}
@@ -909,17 +1088,38 @@ class ReviewDaoMixin:
     def upsert_stock_valuations(self, rows: List[Dict[str, Any]]) -> int:
         if not rows:
             return 0
+        import json as _json
         sql = """
         INSERT INTO stock_valuation_daily
-        (ts_code, trade_date, total_mv, pe_ttm, pb, insufficient_note)
+        (ts_code, trade_date, total_mv, pe_ttm, pb, insufficient_note,
+         financial_input_hash, pe_ttm_status, pb_status, visibility_mode, ttm_drift_meta)
         VALUES (%(ts_code)s, %(trade_date)s, %(total_mv)s, %(pe_ttm)s, %(pb)s,
-                %(insufficient_note)s)
+                %(insufficient_note)s, %(financial_input_hash)s, %(pe_ttm_status)s,
+                %(pb_status)s, %(visibility_mode)s, %(ttm_drift_meta)s)
         ON CONFLICT (ts_code, trade_date)
         DO UPDATE SET total_mv = EXCLUDED.total_mv, pe_ttm = EXCLUDED.pe_ttm,
                       pb = EXCLUDED.pb, insufficient_note = EXCLUDED.insufficient_note,
+                      financial_input_hash = COALESCE(EXCLUDED.financial_input_hash, stock_valuation_daily.financial_input_hash),
+                      pe_ttm_status = COALESCE(EXCLUDED.pe_ttm_status, stock_valuation_daily.pe_ttm_status),
+                      pb_status = COALESCE(EXCLUDED.pb_status, stock_valuation_daily.pb_status),
+                      visibility_mode = COALESCE(EXCLUDED.visibility_mode, stock_valuation_daily.visibility_mode),
+                      ttm_drift_meta = COALESCE(EXCLUDED.ttm_drift_meta, stock_valuation_daily.ttm_drift_meta),
                       update_time = NOW()
         """
-        return self.execute_batch(sql, [self._strip(r) for r in rows])
+        prepared = []
+        for r in rows:
+            item = self._strip(r)
+            item.setdefault('financial_input_hash', None)
+            item.setdefault('pe_ttm_status', None)
+            item.setdefault('pb_status', None)
+            item.setdefault('visibility_mode', None)
+            meta = item.get('ttm_drift_meta')
+            item['ttm_drift_meta'] = (
+                _json.dumps(meta, ensure_ascii=False, default=str)
+                if isinstance(meta, (dict, list)) else meta
+            )
+            prepared.append(item)
+        return self.execute_batch(sql, prepared)
 
     # ---------- 概念板块 ----------
 
@@ -1267,8 +1467,13 @@ class ReviewDaoMixin:
         ON CONFLICT (ts_code, stat_date, source, source_version, content_hash)
         DO UPDATE SET {set_clause},
             published_at = COALESCE(EXCLUDED.published_at, financial_report_version.published_at),
-            first_observed_at = COALESCE(EXCLUDED.first_observed_at,
-                                         financial_report_version.first_observed_at),
+            first_observed_at = CASE
+                WHEN financial_report_version.availability_basis = 'system_observed'
+                     AND financial_report_version.first_observed_at IS NOT NULL
+                     AND EXCLUDED.first_observed_at IS NOT NULL
+                THEN LEAST(financial_report_version.first_observed_at, EXCLUDED.first_observed_at)
+                ELSE COALESCE(financial_report_version.first_observed_at, EXCLUDED.first_observed_at)
+            END,
             field_provenance = EXCLUDED.field_provenance, update_time = NOW()
         """
         import json as _json
@@ -1287,6 +1492,44 @@ class ReviewDaoMixin:
                 item.setdefault(c, None)
             prepared.append(item)
         return self.execute_batch(sql, prepared)
+
+    def cleanup_backdated_announcement_versions(
+        self, backup_table: str = 'bak_financial_report_version_20261207',
+        rollout_cutoff: str = '2026-11-26 00:00:00+08',
+    ) -> Dict[str, Any]:
+        """V1.3 P0-Hotfix (E04.3)：清洗存量倒签的公告版本观测时间，避免被 LEAST 永久保留。
+
+        1. 幂等备份原表留存现场与原始错误值；
+        2. 将 source='announcement' 且命中倒签特征（first_observed_at == published_at
+           或早于版本表上线时刻 rollout_cutoff）的存量行标 availability_basis = 'legacy_unknown'，
+           使其自动退出严格 system_observed 回放，绝不倒签伪造历史观测时间。
+        """
+        with self.get_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(f"""
+                    CREATE TABLE IF NOT EXISTS {backup_table} AS
+                    SELECT * FROM financial_report_version
+                """)
+                cursor.execute("""
+                    UPDATE financial_report_version
+                    SET availability_basis = 'legacy_unknown',
+                        field_provenance = COALESCE(field_provenance, '{}'::jsonb)
+                            || jsonb_build_object(
+                                'backdated_cleanup', true,
+                                'original_first_observed_at', first_observed_at,
+                                'cleanup_reason', 'E04.3_ann_date_backdated_as_first_observed'
+                            ),
+                        update_time = NOW()
+                    WHERE source = 'announcement'
+                      AND COALESCE(availability_basis, 'system_observed') <> 'legacy_unknown'
+                      AND (
+                          (published_at IS NOT NULL AND first_observed_at <= published_at + INTERVAL '1 second')
+                          OR first_observed_at < %s::timestamptz
+                      )
+                """, (rollout_cutoff,))
+                cleaned = int(cursor.rowcount or 0)
+            conn.commit()
+        return {'backup_table': backup_table, 'marked_legacy_unknown': cleaned}
 
     def fetch_financial_versions_asof(self, cutoff_at: str,
                                       codes: Optional[List[str]] = None,
@@ -1318,7 +1561,9 @@ class ReviewDaoMixin:
                    net_profit, operate_cashflow, net_assets, revenue,
                    revenue_yoy, net_profit_yoy, eps, roe, gross_margin
             FROM financial_report_version
-            WHERE first_observed_at <= %s {cond_codes}
+            WHERE first_observed_at <= %s
+              AND COALESCE(availability_basis, 'system_observed') <> 'legacy_unknown'
+              {cond_codes}
             ORDER BY ts_code, stat_date, source, first_observed_at DESC
         """, tuple(params))
         by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -1719,13 +1964,17 @@ class ReviewDaoMixin:
             return 0
         sql = """
         INSERT INTO overseas_market_daily
-        (trade_date, market_code, market_name, close, change_pct)
-        VALUES (%(trade_date)s, %(market_code)s, %(market_name)s, %(close)s, %(change_pct)s)
+        (trade_date, market_code, market_name, close, change_pct, observed_at)
+        VALUES (%(trade_date)s, %(market_code)s, %(market_name)s, %(close)s, %(change_pct)s,
+                COALESCE(%(observed_at)s, NOW()))
         ON CONFLICT (trade_date, market_code)
         DO UPDATE SET market_name = EXCLUDED.market_name, close = EXCLUDED.close,
-                      change_pct = EXCLUDED.change_pct, update_time = NOW()
+                      change_pct = EXCLUDED.change_pct,
+                      observed_at = COALESCE(EXCLUDED.observed_at, overseas_market_daily.observed_at),
+                      update_time = NOW()
         """
-        return self.execute_batch(sql, [self._strip(r) for r in rows])
+        normed = [{**self._strip(r), 'observed_at': r.get('observed_at')} for r in rows]
+        return self.execute_batch(sql, normed)
 
     # ---------- 外围日K（overseas_kline_day，技术方案 V1.0 20261004 §5） ----------
 
@@ -1904,17 +2153,32 @@ class ReviewDaoMixin:
     # ---------- 复盘预期落库与核验（四期方案 §1） ----------
 
     def upsert_review_prediction(self, trade_date: str, payload: Dict[str, Any],
-                                 version: int = 1) -> int:
-        """复盘预期落库（payload 由调用方 json.dumps；同锚定日重生成覆盖）"""
+                                 version: int = 1,
+                                 readiness_level: str = 'READY',
+                                 data_fingerprint: Optional[str] = None) -> int:
+        """复盘预期落库（payload 由调用方 json.dumps；同锚定日重生成覆盖，支持 PROVISIONAL→FINAL 升级）"""
         return self.execute_batch(
             """
-            INSERT INTO review_prediction_daily (trade_date, payload, version)
-            VALUES (%s, %s, %s)
+            INSERT INTO review_prediction_daily
+            (trade_date, payload, version, readiness_level, data_fingerprint)
+            VALUES (%s, %s, %s, %s, %s)
             ON CONFLICT (trade_date)
-            DO UPDATE SET payload = EXCLUDED.payload, version = EXCLUDED.version,
+            DO UPDATE SET payload = EXCLUDED.payload,
+                          version = EXCLUDED.version,
+                          readiness_level = EXCLUDED.readiness_level,
+                          data_fingerprint = EXCLUDED.data_fingerprint,
                           update_time = NOW()
             """,
-            [(trade_date, json.dumps(payload, ensure_ascii=False), version)])
+            [(trade_date, json.dumps(payload, ensure_ascii=False), version,
+              readiness_level, data_fingerprint)])
+
+    def fetch_review_prediction_meta(self, trade_date: str) -> Optional[Dict[str, Any]]:
+        """单日预测元信息（readiness_level/data_fingerprint/update_time）；无行返回 None"""
+        rows = self.execute_query(
+            "SELECT trade_date, readiness_level, data_fingerprint, update_time "
+            "FROM review_prediction_daily WHERE trade_date = %s",
+            (trade_date,))
+        return dict(rows[0]) if rows else None
 
     def fetch_review_prediction(self, trade_date: str) -> Optional[Dict[str, Any]]:
         """单日预测载荷（JSONB 自动还原 dict）；无行返回 None"""
@@ -1974,14 +2238,39 @@ class ReviewDaoMixin:
     def fetch_day_kline_snapshot(self, trade_date: str) -> List[Dict[str, Any]]:
         """全市场某交易日日K快照：涨跌停/异动子集与估值自算的统一输入。
 
+        含 raw_close（供估值自算优先取不复权当日真实收盘价，缺失时回退 close）；
         total_share 取 his_kline_day 当日快照，缺失由调用方回退 base_fundamentals_info。
         """
         return self.execute_query("""
-            SELECT ts_code, stock_code, stock_name, trade_date, close, preclose, high, low,
-                   amount, volume, change_rate, is_st, total_share
+            SELECT ts_code, stock_code, stock_name, trade_date, close, raw_close, preclose,
+                   high, low, amount, volume, change_rate, is_st, total_share
             FROM his_kline_day
             WHERE trade_date = %s
         """, (trade_date,))
+
+    def fetch_missing_money_flow_codes(self, trade_date: str) -> List[str]:
+        """某交易日 his_kline_day 有成交（amount > 0）但 money_flow_daily 缺失的 ts_code 清单。"""
+        rows = self.execute_query("""
+            SELECT k.ts_code
+            FROM his_kline_day k
+            LEFT JOIN money_flow_daily m
+              ON m.trade_date = k.trade_date AND m.ts_code = k.ts_code
+            WHERE k.trade_date = %s AND COALESCE(k.amount, 0) > 0 AND m.ts_code IS NULL
+            ORDER BY k.ts_code
+        """, (trade_date,))
+        return [r['ts_code'] for r in rows]
+
+    def fetch_missing_valuation_codes(self, trade_date: str) -> List[str]:
+        """某交易日 his_kline_day 存在但 stock_valuation_daily 缺失的 ts_code 清单。"""
+        rows = self.execute_query("""
+            SELECT k.ts_code
+            FROM his_kline_day k
+            LEFT JOIN stock_valuation_daily v
+              ON v.trade_date = k.trade_date AND v.ts_code = k.ts_code
+            WHERE k.trade_date = %s AND v.ts_code IS NULL
+            ORDER BY k.ts_code
+        """, (trade_date,))
+        return [r['ts_code'] for r in rows]
 
     # ---------- 内部 ----------
 

@@ -75,7 +75,7 @@ class OptionManager:
             target = str(latest).replace('-', '')
         want = sub_datasets or {'risk', 'stats', 'master'}
         stats: Dict[str, Any] = {'trade_date': target, 'risk_rows': 0,
-                                 'stats_rows': 0, 'master_rows': 0,
+                                 'stats_rows': 0, 'master_rows': 0, 'rows': 0,
                                  'missing': []}
         result: Dict[str, Any] = {'success': False, 'stats': stats,
                                   'errors': [], 'blocked': False}
@@ -182,6 +182,7 @@ class OptionManager:
             logger.exception('期权采集失败: %r', e)
             result['errors'].append(str(e))
         finally:
+            stats['rows'] = int(stats.get('risk_rows') or 0) + int(stats.get('stats_rows') or 0)
             # F2（方案 V1.0 §F2）：自报数据日（option_daily 当日 max；与 stats['trade_date']
             # 请求日不同口径——实际入库日以库内 max 为准）
             try:

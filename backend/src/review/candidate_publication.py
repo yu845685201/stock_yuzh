@@ -148,8 +148,9 @@ def build_candidate_publication(cand: Dict[str, Any],
         的引用列表，消费方只读）。
     """
     review_cfg = review_cfg or {}
+    tp_cfg = review_cfg.get('tomorrow_plan') or {}
     brules = dict(cand.get('rules') or {})
-    brules.update(((review_cfg.get('tomorrow_plan') or {}).get('buy_rules') or {}))
+    brules.update(tp_cfg.get('buy_rules') or {})
     top_n = int(brules.get('top_n') or 5)
 
     senti_data = (sentiment.get('data') if isinstance(sentiment, dict)
@@ -157,6 +158,26 @@ def build_candidate_publication(cand: Dict[str, Any],
     position = str(((senti_data.get('cycle') or {}).get('position')) or '')
     adx_info = cand.get('adx_gate') or {}
     open_types, close_reason = open_types_for(position, adx_info)
+
+    # T-12/T-13 Fail-Closed 门控：指数 ADX 闸门数据陈旧 或 VETO 源未就绪 →
+    # 强制锁定全部正式右侧候选池，原始命中降级为 unverified_preview（不进正式发布与预测落库）
+    require_veto_ready = bool(tp_cfg.get('require_veto_ready', True))
+    veto_readiness = cand.get('veto_readiness')
+    veto_locked = False
+    unverified_preview: Dict[str, List[Dict[str, Any]]] = {}
+    if bool(adx_info.get('stale')):
+        open_types = tuple()
+        close_reason = (
+            f"指数 ADX 闸门数据陈旧（{adx_info.get('as_of') or '未知'} != "
+            f"{adx_info.get('expected_as_of') or '锚定日'}）：全关禁发正式候选"
+        )
+    elif (require_veto_ready and isinstance(veto_readiness, dict)
+          and veto_readiness.get('ready') is False):
+        veto_locked = True
+        open_types = tuple()
+        vr_txt = '；'.join(veto_readiness.get('reasons') or []) or 'VETO 源缺失'
+        close_reason = f'VETO 就绪校验未过（{vr_txt}）：正式候选暂缓发布（未核验预览仅供排查）'
+        unverified_preview = {ctype: list(cand.get(ctype) or []) for ctype in POOL_KEYS}
 
     pools: Dict[str, Dict[str, Any]] = {}
     for ctype in POOL_KEYS:
@@ -179,8 +200,11 @@ def build_candidate_publication(cand: Dict[str, Any],
             'n_raw': len(raw), 'n_eligible': len(eligible),
             'n_published': len(published),
             'truncated': truncated,
-            'close_reason': (None if pool_open
-                             else pool_close_reason(ctype, position, adx_info)),
+            'close_reason': (
+                None if pool_open
+                else (close_reason if (veto_locked or adx_info.get('stale'))
+                      else pool_close_reason(ctype, position, adx_info))
+            ),
         }
 
     # 题材跟踪（§3.3）：R2 池未开放时的原始命中——题材样本单列，注明来源，
@@ -206,13 +230,19 @@ def build_candidate_publication(cand: Dict[str, Any],
         'adx_gate': adx_info,
         'open_types': list(open_types),
         'close_reason': close_reason,
-        'openness_text': openness_text(position, adx_info, open_types),
+        'openness_text': (
+            close_reason if (veto_locked or adx_info.get('stale'))
+            else openness_text(position, adx_info, open_types)
+        ),
         'top_n': top_n,
         'pools': pools,
         'theme_watch': theme_watch,
         'chan': {'published': chan_published, 'n_published': len(chan_published)},
         'vetoed': list(cand.get('vetoed') or []),
         'vetoed_count': int(cand.get('vetoed_count') or 0),
+        'veto_readiness': veto_readiness,
+        'veto_locked': veto_locked,
+        'unverified_preview': unverified_preview,
         'r1_filtered': list(cand.get('R1_filtered') or []),
         'rules': brules,
     }

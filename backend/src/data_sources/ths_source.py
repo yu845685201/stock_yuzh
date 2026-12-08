@@ -117,12 +117,18 @@ class ThsSource(HttpCollectorBase):
         return flash
 
     def parse_finance_flash(self, flash: Dict[str, Any], total_share: Optional[float] = None,
-                            backfill_years: Optional[int] = None) -> List[Dict[str, Any]]:
+                            backfill_years: Optional[int] = None,
+                            allow_per_share_conversion: bool = False) -> List[Dict[str, Any]]:
         """flash 字典 -> base_financial_report 行列表（每期一行）。
 
+        V1.3 P0-Hotfix (E2)：默认严禁用最新总股本乘历史每股指标折算绝对金额
+        （防止送转增/定增导致历史净资产与经营现金流虚高，如 688110 偏差 48.8%）。
+        仅当显式传入 allow_per_share_conversion=True 时才保留旧折算行为。
+
         Args:
-            total_share: 最新总股本（股）——每股类指标折算绝对值用，缺失则对应列留空
+            total_share: 最新总股本（股）；默认不用于历史跨期折算
             backfill_years: 只保留最近 N 年报告期；None 全保留
+            allow_per_share_conversion: 默认 False（V1.3 废止最新股本错乘）
         """
         titles = flash.get('title') or []
         report = flash.get('report') or []
@@ -153,6 +159,7 @@ class ThsSource(HttpCollectorBase):
             'revenue': None, 'revenue_yoy': None, 'net_profit': None, 'net_profit_yoy': None,
             'roe': None, 'gross_margin': None, 'operate_cashflow': None, 'eps': None,
             'net_assets': None, 'disclosure_date': None,
+            'value_source': 'ths_legacy', 'historical_asof_safe': False,
         }
         for j, period in enumerate(periods):
             if period is None:
@@ -164,10 +171,12 @@ class ThsSource(HttpCollectorBase):
                 col_name, per_share = (col if isinstance(col, tuple) else (col, False))
                 raw = value_rows.get(metric_name, [None] * (j + 1))[j] if j < len(value_rows.get(metric_name, [])) else None
                 val = parse_ths_number(raw)
-                if val is not None and per_share and total_share:
-                    val = val * total_share
-                elif val is not None and per_share:
-                    val = None  # 每股类无总股本不硬造绝对值
+                if val is not None and per_share:
+                    if allow_per_share_conversion and total_share:
+                        val = val * total_share
+                    else:
+                        # V1.3 E2：禁止用最新总股本乘历史每股净资产/每股现金流，保留 None 由原值源补齐
+                        val = None
                 row[col_name] = val
             for metric_name, col in YOY_METRIC_MAP.items():
                 yoy_list = yoy_rows.get(metric_name) or []

@@ -272,8 +272,10 @@ def _verify_scenario(sc: Dict[str, Any], as_of: str, reader,
         obs[name] = build_anchor_obs(name, base, quote)
     result = classify_scenario(obs['恒生指数'], obs['纳斯达克'], gap)
     triggered = result['triggered']
-    # A 股开盘反应（上证 open vs 昨收）——读取保持既有行为
+    # A 股开盘反应（上证 000001 正式核验 + 上证剔科创 990001 并列对照）
     open_gap = None
+    open_gap_stripped = None
+    open_gap_diff_pp = None
     try:
         rows = reader._query(
             "SELECT open, preclose FROM trade_index_info "
@@ -283,6 +285,17 @@ def _verify_scenario(sc: Dict[str, Any], as_of: str, reader,
         rows = []
     if rows and rows[0][0] and rows[0][1]:
         open_gap = round((float(rows[0][0]) / float(rows[0][1]) - 1) * 100, 2)
+    try:
+        s_rows = reader._query(
+            "SELECT open, preclose FROM trade_index_info "
+            "WHERE index_code = '990001' AND trade_date = %s", (as_of,))
+    except Exception as e:
+        logger.debug(f'情景核验上证剔科创开盘读取失败: {e}')
+        s_rows = []
+    if s_rows and s_rows[0][0] and s_rows[0][1]:
+        open_gap_stripped = round((float(s_rows[0][0]) / float(s_rows[0][1]) - 1) * 100, 2)
+        if open_gap is not None:
+            open_gap_diff_pp = round(open_gap - open_gap_stripped, 2)
     expectation = DIRECTION_EXPECTATIONS.get(triggered)
     if expectation is None or open_gap is None:
         fulfilled = None  # 非方向档 / 数据缺失 → 不计战绩
@@ -296,7 +309,10 @@ def _verify_scenario(sc: Dict[str, Any], as_of: str, reader,
             'direction_eligible': triggered in DIRECTION_STATUSES,
             'scenario_reason': result['reason'],
             'expectation': expectation,
-            'open_gap': open_gap, 'fulfilled': fulfilled}
+            'open_gap': open_gap,
+            'open_gap_stripped': open_gap_stripped,
+            'open_gap_diff_pp': open_gap_diff_pp,
+            'fulfilled': fulfilled}
 
 
 def _verify_points(preds: Dict[str, Any], cs_today, metrics: Dict[str, Any]) -> List[Dict[str, Any]]:

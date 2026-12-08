@@ -55,6 +55,8 @@ class SectorNodeManagerBase:
         # 空页/缩减复核预算（限流方案 20261120 §3 P0：临时空页复核计入整轮预算，
         # 防软限流下空页重抓循环放大请求）
         self.recheck_budget = int(review.get('sina_recheck_budget', 12))
+        self.progress_every_nodes = int(review.get('sector_progress_every_nodes', 20))
+        self.progress_every_seconds = float(review.get('sector_progress_every_seconds', 60))
         self.source = SinaSectorSource(self.config)
 
     config_section: str = ''
@@ -110,7 +112,12 @@ class SectorNodeManagerBase:
                 time.sleep(self.source.request_interval * 2)
                 return self.source.fetch_node_members(node, expected_count=expected)
 
-            for node, info in nodes.items():
+            loop_start = time.monotonic()
+            last_log_ts = loop_start
+            every_nodes = max(1, int(getattr(self, 'progress_every_nodes', 20)))
+            every_secs = max(5.0, float(getattr(self, 'progress_every_seconds', 60)))
+            total_nodes = len(nodes)
+            for idx, (node, info) in enumerate(nodes.items(), start=1):
                 expected = info.get('count')
                 members = self.source.fetch_node_members(node, expected_count=expected)
                 # 数量不足复核（清单 count 口径不可靠，仅触发重抓、不作硬校验）
@@ -154,6 +161,18 @@ class SectorNodeManagerBase:
                     continue
                 members_by_node[node] = [m['ts_code'] for m in members]
                 stats['nodes_ok'] += 1
+                now_mono = time.monotonic()
+                if (idx % every_nodes == 0 or (now_mono - last_log_ts) >= every_secs
+                        or idx == total_nodes):
+                    elapsed = max(0.1, now_mono - loop_start)
+                    rate = idx / elapsed
+                    eta = max(0.0, (total_nodes - idx) / rate) if rate > 0 else 0.0
+                    logger.info(
+                        f'{self.label} 同步进度 {idx}/{total_nodes} ({idx / total_nodes:.0%})，'
+                        f'已耗时 {elapsed:.0f}s，预计剩余 {eta:.0f}s，'
+                        f'复核已用 {stats.get("rechecks_used", 0)}/{self.recheck_budget}'
+                    )
+                    last_log_ts = now_mono
             if nodes and not members_by_node:
                 raise ReviewSyncError('全部节点未验收（疑似风控/翻页截断），本轮不落库')
             if unverified:

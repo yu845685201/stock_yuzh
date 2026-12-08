@@ -1,0 +1,259 @@
+{
+  "repository_root": "/Users/yuzh/develop/os/os_yuzh/04_工具/stock_yuzh_base/stock_yuzh",
+  "baseline_branch": "feature/review_data_coll",
+  "baseline_head": "129a73ed409ea111456cce919ec57879d05757ce",
+  "files": [
+    {
+      "path": "backend/src/data_sources/ths_source.py",
+      "sha256": "2d64522a33d85d41e111cc2ac519e219b36f9b16c163cd50918416aaad1cbe8c",
+      "lines": 208
+    },
+    {
+      "path": "backend/src/data_sources/tdx_reference_files.py",
+      "sha256": "b13ef0a5012c78cea6fb23db0c7145352e80d3192a4d5f61fc9fdc08a737007e",
+      "lines": 514
+    },
+    {
+      "path": "backend/src/data_sources/cninfo_source.py",
+      "sha256": "9d41af7de88bf9d36a3f13a0340e70b883cc1548bd4d0d2214cbafb1c9483d2a",
+      "lines": 619
+    },
+    {
+      "path": "backend/src/sync/financial_pdf_manager.py",
+      "sha256": "ca42cad04676040f543e1388d10c20d19b04be8af987c69462d55420a525f5ba",
+      "lines": 406
+    },
+    {
+      "path": "backend/src/database/dao_review_sync.py",
+      "sha256": "d1b3d14963415d7d79391b96f5de4ee963d513a29de353daf72ed037fe48f522",
+      "lines": 2043
+    },
+    {
+      "path": "backend/src/sync/financial_version_manager.py",
+      "sha256": "b7619f9f215f965f4b280ee5e56c481ea6e5d6a07451d80b943f9c7d0629a223",
+      "lines": 198
+    },
+    {
+      "path": "backend/src/sync/review_sync_orchestrator.py",
+      "sha256": "8c183c4c47eb1f20dd8408ef5df0b23b5cd84bfb8a92bf327a8d764cc69fe222",
+      "lines": 1288
+    },
+    {
+      "path": "backend/src/analysis/env_assembly.py",
+      "sha256": "702c2067a522b897c20b4c836f5132ed0543608de3ed9f83944188afce525bb8",
+      "lines": 466
+    },
+    {
+      "path": "backend/src/analysis/candidate_veto.py",
+      "sha256": "ef19d0f897a66ab1943f819315807d9d1d4961613521a87bea0facb85c792ceb",
+      "lines": 230
+    },
+    {
+      "path": "backend/src/analysis/data_reader.py",
+      "sha256": "034ffff9509eb16415482a8495ce20d5e7ca03aca7e2b707f93c87c0dac3a83f",
+      "lines": 319
+    },
+    {
+      "path": "backend/src/database/dao_collection_lineage.py",
+      "sha256": "62ae4f5164c67ece18e015f94f3ee83ab850f5ec24bd19bbab21175a678ae3e7",
+      "lines": 574
+    },
+    {
+      "path": "backend/src/database/dao_collection_retry.py",
+      "sha256": "1eeee7cf53e47930601167080b2d8357f0bea7c3144d66cfb923f58c8652f800",
+      "lines": 429
+    },
+    {
+      "path": "backend/src/sync/collection_contracts.py",
+      "sha256": "662999d06bc87bcc51f0941f2a2e49ea59f6195dedf4e919672b375ebf4a8131",
+      "lines": 333
+    },
+    {
+      "path": "backend/src/sync/valuation_calc_manager.py",
+      "sha256": "fec5f9314e8a57b37518765bc7d26da89dbcd66c6a589d9b12389cf78f0d2d27",
+      "lines": 327
+    },
+    {
+      "path": "backend/src/review/valuation_calc.py",
+      "sha256": "ea5e6f3add0b84b1561aa5f72f027da0e19c4352056d6d3766c1a943622d1cf1",
+      "lines": 247
+    },
+    {
+      "path": "config/config.yaml",
+      "sha256": "d3e01404d0d51189933926d355766a1ee371a39604582393f8fedb05b1a7da87",
+      "lines": 511
+    }
+  ],
+  "METRIC_MAP": {
+    "count": 7,
+    "values": {
+      "营业总收入": "revenue",
+      "净利润": "net_profit",
+      "基本每股收益": "eps",
+      "净资产收益率": "roe",
+      "毛利率": "gross_margin",
+      "每股净资产": [
+        "net_assets",
+        true
+      ],
+      "每股经营现金流": [
+        "operate_cashflow",
+        true
+      ]
+    }
+  },
+  "YOY_METRIC_MAP": {
+    "count": 2,
+    "values": {
+      "营业总收入同比增长率": "revenue_yoy",
+      "净利润同比增长率": "net_profit_yoy"
+    }
+  },
+  "TARGET_FIELDS": {
+    "count": 10,
+    "values": {
+      "net_profit": [
+        96,
+        "yuan"
+      ],
+      "operate_cashflow": [
+        107,
+        "yuan"
+      ],
+      "net_assets": [
+        271,
+        "yuan"
+      ],
+      "revenue": [
+        502,
+        "wan_yuan"
+      ],
+      "revenue_yoy": [
+        183,
+        "percent"
+      ],
+      "net_profit_yoy": [
+        184,
+        "percent"
+      ],
+      "eps": [
+        1,
+        "yuan_per_share"
+      ],
+      "roe": [
+        281,
+        "percent"
+      ],
+      "gross_margin": [
+        202,
+        "percent"
+      ],
+      "report_date": [
+        314,
+        "date_yymmdd"
+      ]
+    }
+  },
+  "EXCLUDE_KEYWORDS": {
+    "count": 5,
+    "values": [
+      "摘要",
+      "英文",
+      "取消",
+      "更正公告",
+      "更正说明"
+    ]
+  },
+  "text_checks": {
+    "latest_share_conversion": {
+      "path": "backend/src/data_sources/ths_source.py",
+      "pattern": "val = val \\* total_share",
+      "matches": [
+        168
+      ]
+    },
+    "latest_share_fetch": {
+      "path": "backend/src/sync/ths_finance_manager.py",
+      "pattern": "fetch_latest_total_shares\\(",
+      "matches": [
+        102
+      ]
+    },
+    "disclosure_min_without_period_title": {
+      "path": "backend/src/database/dao_review_sync.py",
+      "pattern": "SELECT MIN\\(a.ann_date\\)",
+      "matches": [
+        703
+      ]
+    },
+    "announcement_date_as_observed": {
+      "path": "backend/src/sync/financial_version_manager.py",
+      "pattern": "'first_observed_at': _date_to_tz\\(a\\['ann_date'\\]\\)",
+      "matches": [
+        97
+      ]
+    },
+    "overwrite_first_observed": {
+      "path": "backend/src/database/dao_review_sync.py",
+      "pattern": "first_observed_at = COALESCE\\(EXCLUDED.first_observed_at,",
+      "matches": [
+        1278
+      ]
+    },
+    "pdf_skip_old_period": {
+      "path": "backend/src/sync/financial_pdf_manager.py",
+      "pattern": "if period_end <= last_stat:",
+      "matches": [
+        269
+      ]
+    },
+    "daily_build_announcement_versions": {
+      "path": "backend/src/sync/review_sync_orchestrator.py",
+      "pattern": "\\.build_announcement_versions\\(",
+      "matches": [
+        161
+      ]
+    },
+    "daily_build_pack_versions": {
+      "path": "backend/src/sync/review_sync_orchestrator.py",
+      "pattern": "\\.build_pack_versions\\(",
+      "matches": []
+    },
+    "lineage_apply_partition": {
+      "path": "backend/src/database/dao_collection_lineage.py",
+      "pattern": "^    def apply_partition\\(",
+      "matches": [
+        454
+      ]
+    },
+    "data_reader_class": {
+      "path": "backend/src/analysis/data_reader.py",
+      "pattern": "^class DataReader:",
+      "matches": [
+        48
+      ]
+    },
+    "env_direct_financial_main": {
+      "path": "backend/src/analysis/env_assembly.py",
+      "pattern": "FROM base_financial_report",
+      "matches": [
+        184
+      ]
+    },
+    "veto_direct_financial_main": {
+      "path": "backend/src/analysis/candidate_veto.py",
+      "pattern": "FROM base_financial_report",
+      "matches": [
+        96,
+        140
+      ]
+    }
+  },
+  "baseline_dirty_entries_before_document_creation": 85,
+  "inventory_dirty_entries_including_document_output": 86,
+  "not_implemented_files": {
+    "backend/src/analysis/read_repository.py": false,
+    "backend/src/analysis/snapshot_reader.py": false,
+    "backend/src/review/input_snapshot.py": false
+  }
+}

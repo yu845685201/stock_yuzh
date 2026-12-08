@@ -38,6 +38,21 @@ class RawFallbackBudget:
 
 
 @dataclass
+class StockFetchPlan:
+    """单股采集计划（逐股高水位增量模式；为 None 时沿用 deps 全局口径）"""
+
+    skip: bool = False
+    skip_reason: Optional[str] = None          # 'up_to_date' | 'delisted'
+    fetch_full: bool = False
+    tail_limit: int = 5
+    trade_dates: Optional[List[str]] = None    # 允许写入的日期列表；None 表示不按列表过滤（配合 max_trade_date）
+    max_trade_date: Optional[str] = None       # 首次建档新股的截止交易日上限（防写入盘中未收盘日）
+    last_trade_date: Optional[str] = None
+    gap_days: int = 0
+    is_initial_stock: bool = False
+
+
+@dataclass
 class KlineDaySharedState:
     """sync_kline_day 跨单股共享的可累加状态（原 nonlocal 变量组）"""
 
@@ -58,9 +73,23 @@ class KlineDaySharedState:
     # key = f"{qfq|raw}|{sh|sz|bj}"，value = {'ok': n, 'biz': n, 'conn': n, 'other': n}
     # 观察模式只记录不暂停：报告输出"本应暂停的分组、后续实际成功数"，用于校准阈值
     group_stats: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    # ---- 逐股高水位增量统计 ----
+    target_date: Optional[str] = None
+    watermark_stats: Dict[str, int] = field(default_factory=lambda: {
+        'skipped_delisted': 0,
+        'skipped_up_to_date': 0,
+        'single_day': 0,
+        'multi_day': 0,
+        'initial_stock': 0,
+        'full_fallback': 0,
+    })
+    backfilled_dates_count: Dict[str, int] = field(default_factory=dict)
     # 当日检出除权（qfq_rebase 命中并整股重拉）的 ts_code 清单：
     # sync 完成后由调用方落 tmp/adjust_trigger_YYYYMMDD.json，供复权因子增量同步使用（方案 4.2）
     xdxr_hit_codes: List[str] = field(default_factory=list)
+    # T-05：按实际命中的 trade_date 分桶（支持多日追补逐日落 trigger）+ 全量不截断接缝告警
+    xdxr_hits_by_date: Dict[str, List[str]] = field(default_factory=dict)
+    all_seam_alerts: List[Dict[str, Any]] = field(default_factory=list)
     # raw 兜底计数（方案 V1.0）：merge 层兜底写入/除权跳过；恢复阶段计数由 _recover_raw_fallback 直写 result
     fallback_written: int = 0
     fallback_skipped_exrights: int = 0
@@ -102,6 +131,8 @@ class KlineDayDeps:
     normalize_records: Callable
     raw_fallback_budget: Any = None
     circuit_breaker_threshold: int = 20
+    stock_plans: Optional[Dict[str, StockFetchPlan]] = None
+    explicit_auto_rebase: bool = False
 
 
 def _bump_group(group_stats: Dict[str, Dict[str, int]], key: str, outcome: str) -> None:
@@ -187,6 +218,32 @@ def process_one_stock(
             'anomalies': []
         }
 
+    # 逐股高水位计划（可选覆写全局 fetch_full / tail_limit / trade_dates）
+    plan = deps.stock_plans.get(ts_code) if deps.stock_plans else None
+    if plan is not None and plan.skip:
+        return {
+            'ts_code': ts_code,
+            'records': 0,
+            'db_rows': 0,
+            'api_time': 0.0,
+            'csv_time': 0.0,
+            'db_time': 0.0,
+            'api_span': None,
+            'csv_span': None,
+            'db_span': None,
+            'anomalies': [],
+            'detection': {'checked': 0, 'hits': 0, 'refetched': 0},
+            'detection_details': [],
+            'source_missing': local_source_missing,
+            'skipped_reason': plan.skip_reason,
+            'error': None,
+        }
+
+    eff_fetch_full = plan.fetch_full if plan is not None else deps.fetch_full
+    eff_tail_limit = plan.tail_limit if plan is not None else deps.tail_limit
+    eff_trade_dates = plan.trade_dates if plan is not None else deps.trade_dates
+    max_trade_date = plan.max_trade_date if plan is not None else None
+
     per_stock_records: List[Dict[str, Any]] = []
     raw_for_csv: List[Dict[str, Any]] = []
     fallback_ledger: List[Dict[str, Any]] = []
@@ -202,7 +259,7 @@ def process_one_stock(
     db_start_wall = None
     db_end_wall = None
 
-    # ---- 双源拉取与合并（init/区间=双全量；日常=双尾部）----
+    # ---- 双源拉取与合并（init/远期区间/超长缺口/新股=双全量；常规/中短缺口=双尾部）----
     merged_records: List[Dict[str, Any]] = []
     raw_skips: List[Dict[str, Any]] = []
     refetched = False
@@ -213,19 +270,19 @@ def process_one_stock(
 
     # 批次1（方案 V1.1 §3.1）：qfq/raw 两路请求分别标注请求阶段（qfq/raw、tail/full），
     # 抛错时单股失败结果携带 ts_code/请求阶段/错误类别/原始错误摘要
-    qfq_stage = 'qfq_full' if deps.fetch_full else 'qfq_tail'
-    raw_stage = 'raw_full' if deps.fetch_full else 'raw_tail'
+    qfq_stage = 'qfq_full' if eff_fetch_full else 'qfq_tail'
+    raw_stage = 'raw_full' if eff_fetch_full else 'raw_tail'
     try:
         qfq_list = (deps.tdx_api_source.get_kline_qfq_full(api_code)
-                    if deps.fetch_full
-                    else deps.tdx_api_source.get_kline_qfq_tail(api_code, deps.tail_limit))
+                    if eff_fetch_full
+                    else deps.tdx_api_source.get_kline_qfq_tail(api_code, eff_tail_limit))
     except TdxApiUnavailableError as e:
         return _tdx_unavailable_result(ts_code, e, qfq_stage, ctx, deps,
                                        local_source_missing, fetch_start, market_seg)
     try:
         raw_list = (deps.tdx_api_source.get_kline_raw_full(api_code)
-                    if deps.fetch_full
-                    else deps.tdx_api_source.get_kline_raw_tail(api_code, deps.tail_limit))
+                    if eff_fetch_full
+                    else deps.tdx_api_source.get_kline_raw_tail(api_code, eff_tail_limit))
     except TdxApiUnavailableError as e:
         return _tdx_unavailable_result(ts_code, e, raw_stage, ctx, deps,
                                        local_source_missing, fetch_start, market_seg)
@@ -241,7 +298,7 @@ def process_one_stock(
     if not raw_list:
         local_source_missing['raw_empty'] = 1
 
-    merged_records, raw_skips = deps.merge_sources(qfq_list, raw_list, deps.trade_dates, ts_code, deps.raw_fallback_budget)
+    merged_records, raw_skips = deps.merge_sources(qfq_list, raw_list, eff_trade_dates, ts_code, deps.raw_fallback_budget)
     # F5：本股拉取成功 → 连接失败计数归零
     with ctx.circuit_lock:
         ctx.consecutive_conn_errors = 0
@@ -249,7 +306,7 @@ def process_one_stock(
     # ---- 日常增量的跨快照除权检测（命中→整股重拉自愈）----
     # 仅日常增量执行：显式区间补齐不做整股重拉，避免触发全量回源
     stock_detection = {'checked': 0, 'hits': 0, 'refetched': 0}
-    if not deps.fetch_full and not deps.is_explicit_range and merged_records:
+    if not eff_fetch_full and not deps.is_explicit_range and merged_records:
         hit, detail = deps.detect_refetch(ts_code, merged_records)
         stock_detection['checked'] = 1
         if hit:
@@ -261,23 +318,35 @@ def process_one_stock(
             qfq_list = deps.tdx_api_source.get_kline_qfq_full(api_code, refresh=True)
             raw_list = deps.tdx_api_source.get_kline_raw_full(api_code)
             local_api_time += time.time() - refetch_start
-            merged_records, raw_skips = deps.merge_sources(qfq_list, raw_list, deps.trade_dates, ts_code, deps.raw_fallback_budget)
+            merged_records, raw_skips = deps.merge_sources(qfq_list, raw_list, eff_trade_dates, ts_code, deps.raw_fallback_budget)
             stock_detection['refetched'] = 1
             refetched = True
-    elif deps.is_explicit_range and merged_records and not deps.fetch_full:
-        # F11④（数据采集链路风险修复方案 V1.0）：显式区间补齐跨除权日不整股重拉
-        # （避免全量回源），但对重叠窗口执行同款接缝检测——命中仅告警，提示可人工
-        # `sync-kline-day --init --codes <该股>` 彻底重拉
+    elif deps.is_explicit_range and merged_records and not eff_fetch_full:
+        # F11④ + T-05：短显式区间补齐（tail 窗口内）检出 qfq_rebase 除权接缝时，
+        # 若开启 explicit_auto_rebase 则直接整股重拉自愈并写入除权触发清单，不再仅告警留坑
         try:
             hit, detail = deps.detect_refetch(ts_code, merged_records)
             stock_detection['checked'] = 1
             if hit:
                 stock_detection['hits'] = 1
-                detail['explicit_range_warning'] = True
-                stock_detection_details.append({'ts_code': ts_code, **detail})
-                deps.logger.warning(
-                    f"显式区间接缝告警（F11④，不整股重拉）: {ts_code} {detail}"
-                    f"——如需彻底修复请对该股执行 --init 重拉")
+                if deps.explicit_auto_rebase and detail.get('type') == 'qfq_rebase':
+                    detail['explicit_auto_rebased'] = True
+                    stock_detection_details.append({'ts_code': ts_code, **detail})
+                    deps.logger.warning(f"显式区间除权接缝自动自愈，整股重拉: {ts_code} {detail}")
+                    refetch_start = time.time()
+                    qfq_list = deps.tdx_api_source.get_kline_qfq_full(api_code, refresh=True)
+                    raw_list = deps.tdx_api_source.get_kline_raw_full(api_code)
+                    local_api_time += time.time() - refetch_start
+                    merged_records, raw_skips = deps.merge_sources(
+                        qfq_list, raw_list, eff_trade_dates, ts_code, deps.raw_fallback_budget)
+                    stock_detection['refetched'] = 1
+                    refetched = True
+                else:
+                    detail['explicit_range_warning'] = True
+                    stock_detection_details.append({'ts_code': ts_code, **detail})
+                    deps.logger.warning(
+                        f"显式区间接缝告警（F11④，不整股重拉）: {ts_code} {detail}"
+                        f"——如需彻底修复请对该股执行 --init 重拉")
         except Exception as e:
             deps.logger.warning(f"显式区间接缝检测异常: {ts_code} {e}")
 
@@ -334,7 +403,12 @@ def process_one_stock(
         csv_start = time.time()
         if csv_start_wall is None:
             csv_start_wall = csv_start
-        filtered_raw = deps.filter_raw(raw_for_csv, deps.trade_dates)
+        filtered_raw = deps.filter_raw(raw_for_csv, eff_trade_dates)
+        if max_trade_date and eff_trade_dates is None and not deps.init_mode and not refetched:
+            filtered_raw = [
+                item for item in filtered_raw
+                if str(item.get('Time') or item.get('time') or item.get('trade_date') or '')[:10].replace('-', '') <= max_trade_date
+            ]
         if filtered_raw:
             deps.csv_writer.write_his_kline_day_raw(ts_code, filtered_raw)
         csv_end_wall = time.time()
@@ -342,7 +416,7 @@ def process_one_stock(
         deps.log_progress('csv 生成', stock_index, deps.total_stocks, stock_code, stock_name, csv_end_wall - csv_start)
 
     # ---- normalize（preclose 链/change_rate/基本面匹配/turnover）----
-    allowed_dates = set(deps.trade_dates) if (deps.trade_dates and not deps.init_mode) else None
+    allowed_dates = set(eff_trade_dates) if (eff_trade_dates and not deps.init_mode) else None
     if deps.init_mode or refetched:
         # 全量口径：整股替换写库，不做日期过滤
         records, record_anomalies = deps.normalize_records(
@@ -352,6 +426,9 @@ def process_one_stock(
         records, record_anomalies = deps.normalize_records(
             merged_records, stock_item, deps.fundamentals_map, allowed_dates=allowed_dates
         )
+        if max_trade_date:
+            records = [r for r in records if (r.get('trade_date') or '') <= max_trade_date]
+            record_anomalies = [a for a in record_anomalies if (a.get('trade_date') or '') <= max_trade_date]
     for record in records:
         record['adjust_flag'] = 2  # 前复权
     per_stock_records.extend(records)
@@ -406,6 +483,7 @@ def process_one_stock(
         'detection': stock_detection,
         'detection_details': stock_detection_details,
         'source_missing': local_source_missing,
+        'written_dates': [r['trade_date'] for r in per_stock_records if r.get('trade_date')] if not (deps.init_mode or refetched) else [],
         'error': None
     }
 
@@ -464,10 +542,17 @@ def merge_stock_result(res: Dict[str, Any], ctx: KlineDaySharedState) -> None:
     details = res.get('detection_details') or []
     if details:
         ctx.detection_details.extend(details[:200 - len(ctx.detection_details)])
+        ctx.all_seam_alerts.extend(details)
     for d in details:
         # 仅 qfq_rebase（前复权重基=除权）记入触发清单；raw_revision 是源修订，与除权无关
-        if d.get('type') == 'qfq_rebase' and d.get('ts_code') and d['ts_code'] not in ctx.xdxr_hit_codes:
-            ctx.xdxr_hit_codes.append(d['ts_code'])
+        if d.get('type') == 'qfq_rebase' and d.get('ts_code'):
+            code_hit = d['ts_code']
+            if code_hit not in ctx.xdxr_hit_codes:
+                ctx.xdxr_hit_codes.append(code_hit)
+            hit_date = str(d.get('trade_date') or d.get('seam_date') or ctx.target_date or '').replace('-', '')[:8]
+            bucket = ctx.xdxr_hits_by_date.setdefault(hit_date, [])
+            if code_hit not in bucket:
+                bucket.append(code_hit)
     for k, v in (res.get('source_missing') or {}).items():
         ctx.source_missing[k] = ctx.source_missing.get(k, 0) + v
 
@@ -476,6 +561,10 @@ def merge_stock_result(res: Dict[str, Any], ctx: KlineDaySharedState) -> None:
 
     result['records'] += res['records']
     result['db_rows'] += res['db_rows']
+    if ctx.target_date and not res.get('error'):
+        for d in (res.get('written_dates') or []):
+            if d and d < ctx.target_date:
+                ctx.backfilled_dates_count[d] = ctx.backfilled_dates_count.get(d, 0) + 1
     ctx.api_time += res['api_time']
     ctx.csv_time += res['csv_time']
     ctx.db_time += res['db_time']

@@ -125,29 +125,32 @@ class FundamentalsDaoMixin:
 
     def fetch_stock_basic(self, ts_codes: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         """
-        获取股票基本信息（优先按type=1过滤）
+        获取股票基本信息（优先按type=1过滤，携带 list_status 供水位线增量跳过退市股）
         """
         params: List[Any] = []
-        base_query = "SELECT ts_code, stock_code, stock_name FROM base_stock_info"
+        base_query = ("SELECT ts_code, stock_code, stock_name, list_status, "
+                      "list_date, delist_date FROM base_stock_info")
+        mid_query = "SELECT ts_code, stock_code, stock_name, list_status FROM base_stock_info"
+        fallback_query = "SELECT ts_code, stock_code, stock_name FROM base_stock_info"
         where_clause = []
 
         if ts_codes:
             where_clause.append("ts_code = ANY(%s)")
             params.append(ts_codes)
 
-        # 尝试按type=1过滤，如果字段不存在则回退
-        try:
-            query = base_query
-            if where_clause:
-                query += " WHERE " + " AND ".join(where_clause) + " AND type = '1'"
-            else:
-                query += " WHERE type = '1'"
-            return self.execute_query(query, tuple(params))
-        except Exception:
-            query = base_query
-            if where_clause:
-                query += " WHERE " + " AND ".join(where_clause)
-            return self.execute_query(query, tuple(params))
+        # 尝试按type=1过滤并携带 list_status/list_date/delist_date，若字段不存在则逐级回退
+        for candidate, add_type in ((base_query, True), (mid_query, True), (fallback_query, False)):
+            try:
+                query = candidate
+                clauses = list(where_clause)
+                if add_type:
+                    clauses.append("type = '1'")
+                if clauses:
+                    query += " WHERE " + " AND ".join(clauses)
+                return self.execute_query(query, tuple(params))
+            except Exception:
+                continue
+        return []
 
     def fetch_fundamentals_all(self, ts_codes: Optional[List[str]] = None) -> List[Dict[str, Any]]:
         """
@@ -189,9 +192,12 @@ class FundamentalsDaoMixin:
         end_date: str
     ) -> List[Dict[str, Any]]:
         """
-        获取指定日期范围内的基本面数据，并补充每只股票在开始日期之前最近一条数据
+        获取指定日期范围内的基本面数据，并补充每只股票在开始日期之前最近一条数据。
+        base_fundamentals_info.disclosure_date 为 8 位无横线 YYYYMMDD，入参统一归一防字符串比较漏掉当年记录。
         """
-        params: List[Any] = [start_date, end_date]
+        start_norm = str(start_date).replace('-', '')[:8] if start_date else start_date
+        end_norm = str(end_date).replace('-', '')[:8] if end_date else end_date
+        params: List[Any] = [start_norm, end_norm]
         ts_filter = ""
         if ts_codes:
             ts_filter = " AND ts_code = ANY(%s)"
@@ -217,8 +223,8 @@ class FundamentalsDaoMixin:
         SELECT * FROM prev_one
         """
 
-        # params for prev_one: start_date + optional ts_codes
-        params_prev: List[Any] = [start_date]
+        # params for prev_one: start_norm + optional ts_codes
+        params_prev: List[Any] = [start_norm]
         if ts_codes:
             params_prev.append(ts_codes)
 

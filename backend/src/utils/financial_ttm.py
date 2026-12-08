@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
@@ -35,12 +35,58 @@ def _num(x: Any) -> Optional[float]:
     return None if math.isnan(v) else v
 
 
-def single_quarter(cum_current: Any, cum_prev_same: Any) -> Optional[float]:
-    """累计值 → 单季值：``cum(Q) − cum(Q_prev_same)``；缺失返回 None。"""
-    cur, prev = _num(cum_current), _num(cum_prev_same)
-    if cur is None or prev is None:
+def single_quarter(cum_current: Any, cum_prev_in_year: Any = None,
+                   *, stat_date: Optional[str] = None) -> Optional[float]:
+    """累计值 → 单季值（同年度相邻报告期差分，V1.3 E14 修复明确语义）。
+
+    - 一季报（0331）：单季即一季报累计值（无需减前期）；
+    - 二/三/四季报：``cum(Q) − cum(Q_prev_in_same_year)``；缺前期返回 None。
+    """
+    cur = _num(cum_current)
+    if cur is None:
+        return None
+    if stat_date is not None and str(stat_date)[4:8] == '0331':
+        return cur
+    prev = _num(cum_prev_in_year)
+    if prev is None:
         return None
     return cur - prev
+
+
+def single_quarter_latest_map(
+    reports: List[Dict[str, Any]], value_col: str = 'net_profit',
+) -> Dict[str, Tuple[str, Optional[float]]]:
+    """按同年度相邻累计期严格计算每只股票最新报告期的单季流量（根除 E14 同比差误算）。
+
+    规则（同一 ts_code、同一会计年度）：
+    - 0331: Q1 = cum(0331)
+    - 0630: Q2 = cum(0630) - cum(0331)
+    - 0930: Q3 = cum(0930) - cum(0630)
+    - 1231: Q4 = cum(1231) - cum(0930)
+    缺失同年度前一累计期时返回 None，严禁减上年同期！
+    """
+    if not reports:
+        return {}
+    prev_md_map = {'0630': '0331', '0930': '0630', '1231': '0930'}
+    by_code: Dict[str, Dict[str, Optional[float]]] = {}
+    for r in reports:
+        ts = str(r.get('ts_code') or '')
+        sd = str(r.get('stat_date') or '')[:8]
+        val = _num(r.get(value_col))
+        if ts and len(sd) == 8 and val is not None:
+            by_code.setdefault(ts, {})[sd] = val
+    out: Dict[str, Tuple[str, Optional[float]]] = {}
+    for ts, periods_map in by_code.items():
+        latest_sd = max(periods_map.keys())
+        year, md = latest_sd[:4], latest_sd[4:8]
+        cur_val = periods_map[latest_sd]
+        if md == '0331':
+            out[ts] = (latest_sd, cur_val)
+        else:
+            prev_md = prev_md_map.get(md)
+            prev_val = periods_map.get(f'{year}{prev_md}') if prev_md else None
+            out[ts] = (latest_sd, (cur_val - prev_val) if prev_val is not None else None)
+    return out
 
 
 def ttm_from_cumulative(latest_cum: Any, latest_stat_date: str,

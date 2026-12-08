@@ -18,7 +18,7 @@
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
 
@@ -30,6 +30,7 @@ from ..database.connection import DatabaseConnection
 from .review_common import (code6_to_ts_code, expand_trade_days,
                             latest_closed_trade_date, mark_blocked,
                             prev_trade_date, write_review_report)
+from .source_expectations import expected_margin_exchange_due_at
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +121,7 @@ class MarginManager:
                 cn_error = str(e)
                 logger.warning(f'巨潮两融 {date_str} 拉取失败（校验/补缺降级）: {e}')
         try:
-            # 深市：XLSX 整表 + 巨潮同日代码集验证归属；官网失败用巨潮补缺
+            # 深市：XLSX 整表 + 巨潮同日代码集验证归属；官网失败或解析无有效行时独立隔离并交巨潮补缺
             if want_szse:
                 got_szse = False
                 for offset in range(lookback):
@@ -131,6 +132,10 @@ class MarginManager:
                         blocked['szse'] = e
                         logger.warning(f'两融深市风控急停 {day}: {e}')
                         break
+                    except Exception as e:
+                        stats.setdefault('exchange_errors', {})['szse'] = f'{day}: {e}'
+                        logger.warning(f'两融深市 {day} 官方源无有效行或解析失败（隔离不阻断沪市，将尝试巨潮兜底）: {e}')
+                        continue
                     if batch:
                         got_szse = True
                         rows.extend(batch)
@@ -144,7 +149,7 @@ class MarginManager:
                         break
                 if not got_szse and not blocked.get('szse') \
                         and cn_rows and cn_rows.get('szse'):
-                    # XLSX 全 lookback 无数据（未发布）但巨潮有带日期深市记录 → 补缺入库
+                    # XLSX 全 lookback 无数据（未发布或解析失败）但巨潮有带日期深市记录 → 补缺入库
                     if not dry_run:
                         self.db.upsert_margin_trades(cn_rows['szse'])
                     rows.extend(cn_rows['szse'])
@@ -152,7 +157,7 @@ class MarginManager:
                     stats['szse_rows'] = len(cn_rows['szse'])
                     stats['szse_source'] = 'cninfo'
 
-            # 上交所：queryMargin.do（行带 opDate 独立证据）；失败用巨潮补缺
+            # 上交所：queryMargin.do（行带 opDate 独立证据）；失败独立隔离并用巨潮补缺
             if want_sse:
                 got_sse = False
                 for offset in range(lookback):
@@ -163,6 +168,10 @@ class MarginManager:
                         blocked['sse'] = e
                         logger.warning(f'两融沪市风控急停 {day}: {e}')
                         break
+                    except Exception as e:
+                        stats.setdefault('exchange_errors', {})['sse'] = f'{day}: {e}'
+                        logger.warning(f'两融沪市 {day} 官方源异常（将尝试巨潮兜底）: {e}')
+                        continue
                     if batch:
                         got_sse = True
                         rows.extend(batch)
@@ -185,11 +194,29 @@ class MarginManager:
             if cn_error:
                 stats['missing'].append(f'巨潮校验源不可用: {cn_error[:120]}')
 
-            # 行数下限校验（两融全市场 >3000 标的；单所模式不判总量）
-            if 0 < len(rows) < 3000 and not blocked:
-                logger.warning(f'两融仅 {len(rows)} 行，低于历史日均 3000，'
+            # T-01：显式业务日下核查分交易所发布时间窗（未到发布时刻记 NOT_DUE，不误判解析故障）
+            now_utc = datetime.now(timezone.utc)
+            not_due_exchanges: Dict[str, str] = {}
+            if explicit_date:
+                cfg = getattr(self, 'config', None)
+                for mkt, wanted in (('szse', want_szse), ('sse', want_sse)):
+                    if wanted and not stats.get(f'{mkt}_rows') and mkt not in blocked:
+                        due_at = expected_margin_exchange_due_at(
+                            mkt, date_str, db=getattr(self, 'db', None), config=cfg)
+                        if due_at is not None and now_utc < due_at:
+                            not_due_exchanges[mkt] = due_at.isoformat()
+            if not_due_exchanges:
+                stats['not_due_exchanges'] = not_due_exchanges
+
+            # T-01：行数下限按请求市场范围自适应（双所 3000 / 单所 1500，消除单采沪市 2020 行误报）
+            min_rows_threshold = (
+                3000 if (want_szse and want_sse and not not_due_exchanges)
+                else (1500 if (want_szse or want_sse) else 0)
+            )
+            if 0 < len(rows) < min_rows_threshold and not blocked:
+                logger.warning(f'两融仅 {len(rows)} 行，低于预期下限 {min_rows_threshold}，'
                                f'疑似数据不全（仍入库，报告标注）')
-                stats['missing'].append(f'行数 {len(rows)} < 3000')
+                stats['missing'].append(f'行数 {len(rows)} < {min_rows_threshold}')
 
             if blocked:
                 ok_parts, miss_parts = [], []
@@ -204,9 +231,17 @@ class MarginManager:
                 mark_blocked(result, first_err,
                              f'官网风控急停（{detail}，稍后重跑补）: {first_err}')
             elif not rows:
-                result['errors'].append(
-                    f'{date_str} 起回看 {lookback} 日沪深两融均无数据（非交易日或未发布）')
+                if not_due_exchanges:
+                    result['not_due'] = True
+                    stats['missing'].append(
+                        f'{date_str} 目标交易所尚未到发布窗口: {not_due_exchanges}')
+                else:
+                    result['errors'].append(
+                        f'{date_str} 起回看 {lookback} 日沪深两融均无数据（非交易日或未发布）')
             result['success'] = bool(rows) and not blocked
+            if result['success'] and want_szse and want_sse:
+                if not stats.get('szse_rows') or not stats.get('sse_rows'):
+                    result['partial'] = True
         except Exception as e:
             logger.exception(f'两融采集失败: {e}')
             result['errors'].append(str(e))

@@ -66,14 +66,22 @@ class SwSectorSource(HttpCollectorBase):
     """
 
     def __init__(self, config: Dict[str, Any]):
+        from pathlib import Path
         review = (config or {}).get('review_sync', {}) or {}
         self._bundle_path = _resolve_ca_bundle(review.get('sw_ca_bundle') or DEFAULT_CA_BUNDLE)
+        # 配置 sw_prefer_bundle=true 且手工补链存在时优先直连 bundle，省去每晚 certifi 失败重试 3 次（~25s）
+        prefer_bundle = bool(review.get('sw_prefer_bundle', False))
+        init_verify = (
+            self._bundle_path
+            if (prefer_bundle and Path(self._bundle_path).exists())
+            else None
+        )
         super().__init__(
             config, 'sw_sector',
             interval_seconds=float(review.get('sw_interval', 5.0)),
             referer=SW_REFERER,
             blocked_error_class=SwSectorBlockedError,
-            verify=None,  # certifi 默认先行；SSLError 时 _request 降级 bundle
+            verify=init_verify,  # 默认 None（certifi 先行，SSLError 降级 bundle）；配置可直用 bundle
         )
 
     def _request(self, method: str, url: str, **kwargs):

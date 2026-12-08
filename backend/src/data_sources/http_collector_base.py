@@ -71,6 +71,17 @@ def _session_for(url: str) -> requests.Session:
         _SESSIONS[host] = sess
     return sess
 
+
+def _reset_session(url: str) -> None:
+    """T-08：长连接被远端断连（RemoteDisconnected/ConnectionReset）时主动关闭并重建该 host 会话。"""
+    host = _host_of(url) or ''
+    old = _SESSIONS.pop(host, None)
+    if old is not None:
+        try:
+            old.close()
+        except Exception:
+            pass
+
 __all__ = ['HttpCollectorBase', 'ReviewBlockedError', 'DEFAULT_UA']
 
 
@@ -213,7 +224,15 @@ class HttpCollectorBase:
                                              timeout=self.request_timeout,
                                              proxies=self._proxies,
                                              verify=self.verify)
-        except requests.RequestException:
+        except requests.RequestException as exc:
+            # T-08：连接重置/远端关闭（如深交所长连接复用 RemoteDisconnected）时重建 host 会话，
+            # 确保下一次退避重试拿到全新 TCP 连接
+            err_txt = repr(exc)
+            if (isinstance(exc, requests.ConnectionError)
+                    or 'RemoteDisconnected' in err_txt
+                    or 'ConnectionResetError' in err_txt
+                    or 'ProtocolError' in err_txt):
+                _reset_session(url)
             # 网络类失败：释放时隙，交由重试预算退避
             self.gate.report(url, endpoint=endpoint, ok=True)
             raise

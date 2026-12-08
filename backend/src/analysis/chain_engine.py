@@ -30,6 +30,7 @@ from .lookback import Lookback
 from .module_base import (DATA_ERROR, DATA_INSUFFICIENT, ChainContext,
                           ModuleResult, StockInfo)
 from .module_registry import build
+from .pre_node_registry import build_pre_node
 from .progress_tracker import ProgressTracker
 from .result_writer import RunMeta, ResultWriter, now_iso
 
@@ -89,6 +90,8 @@ class EngineResult:
     window_start: Optional[str] = None
     loaded_trading_days: int = 0
     window_expanded: bool = False
+    #: 链级前置数据处理节点（pre_nodes）执行摘要
+    pre_nodes: List[Dict[str, Any]] = field(default_factory=list)
 
 
 class ChainEngine:
@@ -107,8 +110,30 @@ class ChainEngine:
         # 引擎主干（逐股跑模块 → CSV）零改动
         domain = get_domain(chain.domain)
 
+        pre_node_summaries: List[Dict[str, Any]] = []
         with DataReader(self.config_manager) as reader:
             as_of = domain.resolve_as_of(reader, opts.as_of, self.config_manager)
+            # 阶段 0：执行链级前置数据处理节点（pre_nodes，如上证剔科创衍生指数合成落库）。
+            # 单节点失败记录错误摘要但不炸毁后续逐股分析模块（异常可见可查）。
+            for pspec in chain.pre_nodes:
+                node = build_pre_node(pspec.name_en, pspec.params)
+                try:
+                    logger.info("执行链前置节点 %s(%s) [as_of=%s]...", node.name, node.name_en, as_of)
+                    summary = node.run(self.config_manager, as_of)
+                    pre_node_summaries.append(summary)
+                    logger.info(
+                        "前置节点 %s 完成: success=%s rows=%s duration=%ss",
+                        node.name_en, summary.get("success"),
+                        summary.get("rows"), summary.get("duration_seconds"),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("前置节点 %s 执行失败（降级继续主链）: %r", pspec.name_en, exc)
+                    pre_node_summaries.append({
+                        "name": node.name,
+                        "name_en": node.name_en,
+                        "success": False,
+                        "errors": [repr(exc)],
+                    })
             universe = domain.load_universe(reader, self.config_manager, as_of)  # P4-3 as-of 感知建池
             if not universe:
                 raise ValueError(domain.universe_empty_error)
@@ -243,6 +268,7 @@ class ChainEngine:
                 missing_count=pre.missing_count,
                 suspended_count=pre.suspended_stock_count,
                 suspended_detail={k: v[:2] for k, v in list(pre.suspended.items())[:50]},
+                pre_nodes=pre_node_summaries or None,
             ),
         )
         progress.warnings = suspect_count
@@ -265,6 +291,7 @@ class ChainEngine:
             window_start=window_start,
             loaded_trading_days=loaded_trading_days,
             window_expanded=window_expanded,
+            pre_nodes=pre_node_summaries,
         )
 
     # ------------------------------------------------------------------ 内部

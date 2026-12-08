@@ -77,11 +77,15 @@ class DisclosureManager:
                             stats['actual_rows'] += 1
             stats['sse_rows'] = len(rows)
             stats['rows'] = stats['sse_rows']  # 编排器摘要行数约定
+            stats['sub_counts'] = {
+                'sse_plan_rows': stats['sse_rows'],
+                'szse_plan_status': 'UNSUPPORTED_EXEMPT',
+            }
             if not dry_run and rows:
                 self.db.upsert_disclosure_calendar(rows)
             result['success'] = len(rows) > 0
             if not rows:
-                result['errors'].append('上交所预约披露无数据（深交所待补）')
+                result['errors'].append('上交所预约披露无数据（深交所预约目录未接入）')
         except ReviewBlockedError as e:
             # 限流方案 §1：明确被拒按风控急停记账——此前 403 落入通用失败，
             # 既丢结构化原因也漏登交易所域冷却（2026-10-26 先例）

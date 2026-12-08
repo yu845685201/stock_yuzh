@@ -75,9 +75,16 @@ def test_parse_finance_flash_rows():
 
 def test_parse_finance_flash_with_share():
     source = ThsSource.__new__(ThsSource)
+    # V1.3 P0-Hotfix (E2)：默认严禁用最新总股本乘历史每股指标折算绝对金额
     rows = source.parse_finance_flash(make_flash(), total_share=2e9)
-    # 每股净资产 22.51 × 20亿股 = 450.2 亿
-    assert rows[0]['net_assets'] == pytest.approx(22.51 * 2e9)
+    assert rows[0]['net_assets'] is None
+    assert rows[0]['value_source'] == 'ths_legacy'
+    assert rows[0]['historical_asof_safe'] is False
+    # 显式传 allow_per_share_conversion=True 时保留历史兼容折算能力
+    rows_compat = source.parse_finance_flash(
+        make_flash(), total_share=2e9, allow_per_share_conversion=True
+    )
+    assert rows_compat[0]['net_assets'] == pytest.approx(22.51 * 2e9)
 
 
 def test_parse_finance_flash_backfill_years():

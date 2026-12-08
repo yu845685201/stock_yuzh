@@ -62,7 +62,9 @@ class QuarterlyPack:
     block_size: int
     fields_total: int              # block_size // 4
     codes: List[str] = field(default_factory=list)
+    duplicate_codes: List[str] = field(default_factory=list)
     _raw: Optional[bytes] = None
+    _raw_zip: Optional[bytes] = None
     _index: List[Tuple[str, int]] = field(default_factory=list)  # (code, offset)
 
     def get(self, code6: str, fn_seq: int) -> Optional[float]:
@@ -126,8 +128,14 @@ def fetch_pack(period: str, list_entry: Optional[Dict[str, Any]] = None,
 
 
 def parse_pack_bytes(data: bytes, period: str,
-                     declared_md5: Optional[str] = None) -> QuarterlyPack:
-    """季度包字节流 → QuarterlyPack（离线样本可测；结构异常一律拒收）"""
+                     declared_md5: Optional[str] = None,
+                     allow_duplicate_codes: bool = True) -> QuarterlyPack:
+    """季度包字节流 → QuarterlyPack（离线样本可测；结构异常一律拒收）。
+
+    P0-Probe 实测发现早年历史包（如 gpcw20181231.dat）中通达信官方存在极个别重复证券索引
+    （如 601857 出现 2 条相邻偏移）；allow_duplicate_codes=True（默认）时保留最新偏移并登记
+    duplicate_codes 告警，避免整期 5,000+ 只股票全军覆没。
+    """
     zf = zipfile.ZipFile(BytesIO(data))
     members = zf.namelist()
     expect_member = f'gpcw{period}.dat'
@@ -148,31 +156,39 @@ def parse_pack_bytes(data: bytes, period: str,
     if idx_start + idx_count * _INDEX.size > len(raw):
         raise ValueError('索引区越界（截断包拒收）')
     index: List[Tuple[str, int]] = []
-    seen = set()
+    seen: Dict[str, int] = {}
+    dup_codes: List[str] = []
     prev_off = idx_start + idx_count * _INDEX.size
     for i in range(idx_count):
         code, _mark, off = _INDEX.unpack_from(raw, idx_start + i * _INDEX.size)
         code_s = code.decode('ascii', errors='replace').strip('\x00').strip()
         if not code_s:
             continue
-        if code_s in seen:
-            raise ValueError(f'证券重复: {code_s}（拒收）')
-        seen.add(code_s)
         if off < prev_off:
             raise ValueError(f'{code_s} 数据偏移回退（索引无序拒收）')
         prev_off = off
         if off + block_size > len(raw):
             raise ValueError(f'{code_s} offset+block 越界（拒收）')
-        index.append((code_s, off))
+        if code_s in seen:
+            if not allow_duplicate_codes:
+                raise ValueError(f'证券重复: {code_s}（拒收）')
+            dup_codes.append(code_s)
+            index[seen[code_s]] = (code_s, off)
+        else:
+            seen[code_s] = len(index)
+            index.append((code_s, off))
     if not index:
         raise ValueError('索引区无有效证券（拒收）')
+    if dup_codes:
+        logger.warning(f'gpcw{period}.dat 存在 {len(dup_codes)} 个重复证券索引（已保留末次偏移）: {dup_codes[:5]}')
     return QuarterlyPack(
         period=str(period), member=expect_member,
         md5_declared=declared_md5, md5_actual=hashlib.md5(data).hexdigest(),
         sha256=hashlib.sha256(data).hexdigest(),
-        stock_count=stock_count, block_size=block_size,
+        stock_count=len(index), block_size=block_size,
         fields_total=block_size // 4, codes=[c for c, _ in index],
-        _raw=raw, _index=index,
+        duplicate_codes=dup_codes,
+        _raw=raw, _raw_zip=data, _index=index,
     )
 
 

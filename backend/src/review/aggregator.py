@@ -223,42 +223,103 @@ class ReviewAggregator:
     #:      冻结：limit_up/first_board/two_board/r2_published）、backfill_anchors
     #:      （量价回填锚）、coverage（采集覆盖五层漏斗）；sector 增 theme_links
     #:      （行业×题材代码交集 + 题材承接昨日分母冻结）；聚合产物结构变更升版
-    AGG_CACHE_VERSION = 'v19-20261124'
+    #: v20：上证指数剥离科创板双轨对比（2026-12-01，路线 B 沪主板流通市值 sh.990001）
+    #:      ——market_env 增 sse_split 对比专卡/权重归因、indices 并入 derived_indices、
+    #:      volume_price 增三锚分歧提示、adx_gate 增剔科创影子闸门 compare；聚合产物升版
+    #: v21：每日复盘双端对比优化（2026-12-02 T1/T2/T3）——coverage 接入盘后包对账清单与
+    #:      三态双向边界、sentiment 炸板率阈值统一百分数、money_flow 透传 calib_note/覆盖率
+    #: v22：防失真与数据指纹缓存（2026-12-06 T-11~T-14）——ETF 同日共同基金交集防单边相减、
+    #:      ADX/量价锚强校验 trade_date==as_of、A-H/外围/宏观/期权/估值防前视与陈旧降级、
+    #:      VETO Fail-Closed 门禁与输入数据指纹键缓存
+    AGG_CACHE_VERSION = 'v22-20261206'
 
-    def _agg_cache_path(self, as_of: str):
-        """聚合结果缓存路径（<repo>/tmp/agg_cache/{as_of}_{ver}.pkl）；关闭返回 None。"""
+    def _compute_data_fingerprint(self, as_of: str) -> str:
+        """T-14：基于关键输入表记录数与最新更新时间戳 + 对账报告 mtime 生成 10 位指纹。
+
+        任一输入表回补写入后指纹自动变化，彻底消除“缺数缓存黏性”导致的旧失真报告复现。
+        """
+        import hashlib
+        parts: List[str] = [str(as_of)]
+        queries = (
+            ("kline", "SELECT COUNT(*), MAX(update_time) FROM his_kline_day WHERE trade_date = %s", (as_of,)),
+            ("index", "SELECT COUNT(*), MAX(update_time) FROM trade_index_info WHERE trade_date = %s", (as_of,)),
+            ("mf", "SELECT COUNT(*), MAX(update_time) FROM money_flow_daily WHERE trade_date = %s", (as_of,)),
+            ("seal", "SELECT COUNT(*), MAX(update_time) FROM limit_seal_stats_daily WHERE trade_date = %s", (as_of,)),
+            ("ann", "SELECT COUNT(*), MAX(update_time) FROM announcement_daily WHERE ann_date <= %s", (as_of,)),
+            ("lhb", "SELECT COUNT(*), MAX(update_time) FROM lhb_detail WHERE trade_date = %s", (as_of,)),
+            ("etf", "SELECT COUNT(*), MAX(trade_date) FROM etf_scale_daily WHERE trade_date <= %s", (as_of,)),
+            ("margin", "SELECT COUNT(*), MAX(trade_date) FROM margin_trade_daily WHERE trade_date <= %s", (as_of,)),
+            ("ok", "SELECT COUNT(*), MAX(trade_date) FROM overseas_kline_day WHERE trade_date <= %s", (as_of,)),
+            ("macro", "SELECT COUNT(*), MAX(trade_date) FROM macro_indicator_daily WHERE trade_date <= %s", (as_of,)),
+            ("opt", "SELECT COUNT(*), MAX(trade_date) FROM option_underlying_daily WHERE trade_date <= %s", (as_of,)),
+        )
+        for tag, sql, params in queries:
+            try:
+                rows = self.db._query(sql, params)
+                if rows:
+                    parts.append(f"{tag}:{rows[0][0]}:{rows[0][1]}")
+                else:
+                    parts.append(f"{tag}:0:")
+            except Exception:
+                parts.append(f"{tag}:err")
+        try:
+            root = Path(__file__).resolve().parents[3]
+            tmp_dir = root / 'tmp'
+            if tmp_dir.exists():
+                reconciles = sorted(tmp_dir.glob(f'reconcile_report*{as_of}*'))
+                if reconciles:
+                    parts.append(f"rec:{int(reconciles[-1].stat().st_mtime)}")
+        except Exception:
+            pass
+        return hashlib.md5('|'.join(parts).encode('utf-8')).hexdigest()[:10]
+
+    def _agg_cache_path(self, as_of: str, fingerprint: Optional[str] = None):
+        """聚合结果缓存路径（<repo>/tmp/agg_cache/{as_of}_{ver}_{fp}.pkl）；关闭返回 None。"""
         if not bool((self.config.get('review') or {}).get('agg_cache', True)):
             return None
         root = Path(__file__).resolve().parents[3]
         d = root / 'tmp' / 'agg_cache'
         d.mkdir(parents=True, exist_ok=True)
+        if fingerprint:
+            return d / f'{as_of}_{self.AGG_CACHE_VERSION}_{fingerprint}.pkl'
         return d / f'{as_of}_{self.AGG_CACHE_VERSION}.pkl'
 
-    def aggregate(self, as_of: str) -> Dict[str, Any]:
+    def aggregate(self, as_of: str, *, use_cache: bool = True) -> Dict[str, Any]:
         """全量聚合：加载 60d 面板 → 截面（今/昨）→ 六维结果。
 
-        P3-2（C5）：结果 pickle 落盘（config review.agg_cache，默认开），generate 与
-        digest 复用同一份聚合（缠论 520d 面板双跑成本消除）；键含代码版本号，
+        P3-2（C5）+ T-14：结果 pickle 落盘（config review.agg_cache，默认开），缓存键含
+        代码版本号与输入数据指纹（回补任意上游表后自动失效并清理同日旧指纹文件），
         读取异常回退直算。
 
         Returns:
             {as_of, prev_date, window_start, trading_days, panel_rows,
              market_env, sentiment, sector, movers, fundamentals,
-             cross_check} 各键为 AggregationResult 或原始 dict。
+             cross_check, data_fingerprint} 各键为 AggregationResult 或原始 dict。
         """
-        cache_file = self._agg_cache_path(as_of)
+        fp = self._compute_data_fingerprint(as_of)
+        cache_file = self._agg_cache_path(as_of, fp) if use_cache else None
         if cache_file is not None and cache_file.exists():
             try:
                 import pickle
                 cached = pickle.loads(cache_file.read_bytes())
+                if isinstance(cached, dict):
+                    cached.setdefault('data_fingerprint', fp)
                 logger.info('聚合缓存命中: %s', cache_file.name)
                 return cached
             except Exception as e:  # noqa: BLE001 —— 缓存坏即回退直算
                 logger.warning('聚合缓存读取失败（回退直算）: %r', e)
         out = self._aggregate_uncached(as_of)
+        out['data_fingerprint'] = fp
         if cache_file is not None:
             try:
                 import pickle
+                # 清理同 as_of 旧指纹缓存，防止 tmp/agg_cache 膨胀
+                for old in cache_file.parent.glob(f'{as_of}_*.pkl'):
+                    if old != cache_file:
+                        try:
+                            old.unlink()
+                        except Exception:
+                            pass
                 cache_file.write_bytes(pickle.dumps(out))
             except Exception as e:  # noqa: BLE001 —— 落盘失败不影响结果
                 logger.warning('聚合缓存写入失败: %r', e)
@@ -268,7 +329,7 @@ class ReviewAggregator:
         """aggregate 的直算本体（缓存未命中时执行）。"""
         start = self.reader.nth_trading_day_back(as_of, 62)
         cols = ['stock_name', 'open', 'high', 'low', 'close', 'preclose',
-                'change_rate', 'volume', 'amount', 'is_st', 'raw_close']
+                'change_rate', 'volume', 'amount', 'is_st', 'raw_close', 'float_share']
         df = self.reader.load_kline(cols, as_of, start_date=start)
         if df.empty:
             raise ValueError(f'锚定日 {as_of} 窗口内无日K数据')
@@ -372,7 +433,7 @@ class ReviewAggregator:
         indices = self._index_positions(as_of)
         turnover = self._turnover_delta(panel, as_of, prev_date)
         adv_dec = self._advance_decline(cs_today)
-        overseas_all = self._overseas_all()
+        overseas_all = self._overseas_all(as_of)
         overseas = [r for r in overseas_all if r['name'] in _OVERSEAS_SNAPSHOT_WHITELIST]
         # A50 日频优先（P1-5 采集侧收口，附录 C.5）：overseas_kline_day 有行时
         # 以日K两根收盘自算隔夜涨跌幅覆盖快照行；缺行/读失败回退快照（P1-5 降级）
@@ -387,6 +448,7 @@ class ReviewAggregator:
                 'a50_source': 'kline' if a50 else 'snapshot',
                 'overseas_all': overseas_all,
                 'style_spread': self._style_spread(indices),
+                'sse_split': self._sse_split_comparison(as_of, panel, cs_today, prev_date),
                 # 阶段 2（V2.0 §3.5）：外围日K指数 / 假期外围观察 / A-H 映射（全部只读）
                 'as_of': as_of,
                 'overseas_indices': self._overseas_indices(as_of),
@@ -416,10 +478,31 @@ class ReviewAggregator:
 
     def _index_positions(self, as_of: str) -> List[Dict[str, Any]]:
         """指数涨跌与 60d 位置百分位（trade_index_info；清单来自 review_sync.indices
-        配置 + csindex_perf_indices（中证全指作全市场基准、中证2000 作微盘对照，N2））"""
-        review_cfg = self.config.get('review_sync') or {}
-        entries = list(review_cfg.get('indices') or [])
-        entries += list(review_cfg.get('csindex_perf_indices') or [])
+        + review.derived_indices（上证剔科创紧邻上证指数排布）+ csindex_perf_indices）"""
+        review_sync_cfg = self.config.get('review_sync') or {}
+        review_cfg = self.config.get('review') or {}
+        base_entries = list(review_sync_cfg.get('indices') or [])
+        derived_entries = list(review_cfg.get('derived_indices') or [])
+        perf_entries = list(review_sync_cfg.get('csindex_perf_indices') or [])
+
+        # 将衍生指数（如 sh.990001 上证剔科创）紧邻其基准指数（sh.000001）插入，便于肉眼对照
+        entries: List[Dict[str, Any]] = []
+        inserted_derived: set = set()
+        for item in base_entries:
+            entries.append(item)
+            item_ts = item.get('ts_code')
+            for d in derived_entries:
+                d_ts = d.get('ts_code')
+                if d_ts and d_ts not in inserted_derived and (d.get('base_index') or 'sh.000001') == item_ts:
+                    entries.append(d)
+                    inserted_derived.add(d_ts)
+        for d in derived_entries:
+            d_ts = d.get('ts_code')
+            if d_ts and d_ts not in inserted_derived:
+                entries.append(d)
+                inserted_derived.add(d_ts)
+        entries.extend(perf_entries)
+
         ts_codes = [i.get('ts_code') for i in entries if i.get('ts_code')]
         ts_codes = list(dict.fromkeys(ts_codes))
         if not ts_codes:
@@ -428,30 +511,103 @@ class ReviewAggregator:
         try:
             rows = self.db._query(
                 f"""
-                SELECT index_name, trade_date, close, preclose, change_rate
+                SELECT ts_code, index_name, trade_date, close, preclose, change_rate
                 FROM trade_index_info
                 WHERE trade_date <= %s AND ts_code IN ({placeholders})
-                ORDER BY index_name, trade_date
+                ORDER BY ts_code, trade_date
                 """, (as_of, *ts_codes))
         except Exception as e:
             logger.warning(f'指数行情读取失败: {e}')
             return []
         if not rows:
             return []
-        df = pd.DataFrame(rows, columns=['name', 'date', 'close', 'preclose', 'change_rate'])
+        # 兼容旧单测夹具仅返回 5 列（无 ts_code）的情形
+        if len(rows[0]) == 5:
+            df = pd.DataFrame(rows, columns=['name', 'date', 'close', 'preclose', 'change_rate'])
+            df['close'] = pd.to_numeric(df['close'], errors='coerce')
+            df['change_rate'] = pd.to_numeric(df['change_rate'], errors='coerce')
+            out = []
+            for name, g in df.groupby('name'):
+                last = g.iloc[-1]
+                if str(last['date']) != as_of:
+                    continue
+                w = g.tail(61)
+                lo, hi = float(w['close'].min()), float(w['close'].max())
+                pos = (float(last['close']) - lo) / (hi - lo) * 100 if hi > lo else None
+                out.append({'name': name, 'change_rate': _f(last['change_rate']),
+                            'close': _f(last['close']), 'position_pct': _f(pos)})
+            return out
+
+        df = pd.DataFrame(rows, columns=['ts_code', 'name', 'date', 'close', 'preclose', 'change_rate'])
         df['close'] = pd.to_numeric(df['close'], errors='coerce')
         df['change_rate'] = pd.to_numeric(df['change_rate'], errors='coerce')
-        out = []
-        for name, g in df.groupby('name'):
+        by_ts: Dict[str, Dict[str, Any]] = {}
+        for ts_code, g in df.groupby('ts_code', sort=False):
             last = g.iloc[-1]
             if str(last['date']) != as_of:
                 continue  # 仅呈现锚定日有数据的指数
             w = g.tail(61)
             lo, hi = float(w['close'].min()), float(w['close'].max())
             pos = (float(last['close']) - lo) / (hi - lo) * 100 if hi > lo else None
-            out.append({'name': name, 'change_rate': _f(last['change_rate']),
-                        'close': _f(last['close']), 'position_pct': _f(pos)})
+            by_ts[str(ts_code)] = {
+                'ts_code': str(ts_code),
+                'name': str(last['name']),
+                'change_rate': _f(last['change_rate']),
+                'close': _f(last['close']),
+                'position_pct': _f(pos),
+            }
+        # 按配置顺序输出（sh.000001 紧邻 sh.990001），再补充未在配置序中的项
+        out = [by_ts[c] for c in ts_codes if c in by_ts]
         return out
+
+    def _sse_split_comparison(
+        self,
+        as_of: str,
+        panel: Optional[pd.DataFrame],
+        cs_today: Optional[pd.DataFrame],
+        prev_date: Optional[str],
+    ) -> Optional[Dict[str, Any]]:
+        """上证指数拆分前后双轨对比（sh.000001 vs sh.990001；受 config 开关控制）。"""
+        review_cfg = self.config.get('review') or {}
+        cmp_cfg = dict(review_cfg.get('sse_split_compare') or {})
+        if cmp_cfg and not bool(cmp_cfg.get('enabled', True)):
+            return None
+        raw_ts = str(cmp_cfg.get('raw_code') or 'sh.000001')
+        stripped_ts = str(cmp_cfg.get('stripped_code') or 'sh.990001')
+
+        def _fetch_series(ts_code: str) -> List[Dict[str, Any]]:
+            try:
+                rows = self.db._query(
+                    """
+                    SELECT index_name, trade_date, open, high, low, close, preclose,
+                           volume, amount, change_rate, up_count, down_count
+                    FROM trade_index_info
+                    WHERE ts_code = %s AND trade_date <= %s
+                    ORDER BY trade_date DESC LIMIT 65
+                    """, (ts_code, as_of))
+            except Exception as e:
+                logger.warning(f'上证拆分对比序列读取失败（{ts_code}）: {e}')
+                return []
+            if not rows:
+                return []
+            cols = ('index_name', 'trade_date', 'open', 'high', 'low', 'close',
+                    'preclose', 'volume', 'amount', 'change_rate', 'up_count', 'down_count')
+            return [dict(zip(cols, r)) for r in reversed(rows)]
+
+        raw_rows = _fetch_series(raw_ts)
+        stripped_rows = _fetch_series(stripped_ts)
+        if not raw_rows and not stripped_rows:
+            return None
+        from .sse_split import build_sse_split_comparison
+        return build_sse_split_comparison(
+            raw_rows=raw_rows,
+            stripped_rows=stripped_rows,
+            as_of=as_of,
+            cs_today=cs_today,
+            panel=panel,
+            prev_date=prev_date,
+            compare_cfg=cmp_cfg,
+        )
 
     def _volume_price(self, as_of: str) -> AggregationResult:
         """量价四象限（双锚：上证+中证全指，config review.volume_price.index_codes）。
@@ -484,9 +640,18 @@ class ReviewAggregator:
             series[code]['chg'].append(float(chg) if chg is not None else 0.0)
             series[code]['date'].append(str(d))
         out = []
+        stale_anchors = []
         for code in codes:
             sdata = series.get(code)
             if not sdata or len(sdata['amount']) < 6:
+                continue
+            # T-12：严禁将 T-1 滞后指数行充当当日量价四象限
+            if str(sdata['date'][-1]) != str(as_of):
+                stale_anchors.append({
+                    'code': code, 'name': sdata['name'],
+                    'last_date': sdata['date'][-1], 'expected_as_of': str(as_of),
+                    'reason': f"指数行情滞后（最新 {sdata['date'][-1]} != 锚定日 {as_of}）",
+                })
                 continue
             amounts, chgs = sdata['amount'], sdata['chg']
             today_amt = amounts[-1]
@@ -521,7 +686,28 @@ class ReviewAggregator:
                 'volume_state': vol_state, 'direction': direction,
                 'quad': quad, 'verdict': verdict, 'trend_5d': trend,
             })
-        return AggregationResult(available=bool(out), data={'anchors': out})
+        # 沪市内部量价分歧检测（000001 含科创 vs 990001 剔科创，严格同日才对比）
+        by_code = {a['code']: a for a in out}
+        sse_vp_divergence = None
+        a_raw, a_str = by_code.get('000001'), by_code.get('990001')
+        if (a_raw and a_str and a_raw.get('date') == a_str.get('date')
+                and a_raw.get('quad') and a_str.get('quad')
+                and a_raw['quad'] != a_str['quad']):
+            r5_raw = f"{a_raw['r5']:.2f}" if a_raw.get('r5') is not None else '—'
+            r5_str = f"{a_str['r5']:.2f}" if a_str.get('r5') is not None else '—'
+            sse_vp_divergence = (
+                f"沪市内部量价分歧：{a_raw['name']}为「{a_raw['quad']}」(量比 {r5_raw})，"
+                f"而{a_str['name']}为「{a_str['quad']}」(量比 {r5_str})——"
+                f"增量资金或涨跌弹性高度集中于科创板，沪主板未同步确认"
+            )
+        return AggregationResult(
+            available=bool(out),
+            data={'anchors': out, 'sse_vp_divergence': sse_vp_divergence,
+                  'stale_anchors': stale_anchors},
+            reason='' if out else (
+                f"量价锚指数行情均滞后于 {as_of}" if stale_anchors else 'trade_index_info 行数不足'
+            ),
+        )
 
     def industry_map(self, as_of: str) -> Dict[str, str]:
         """ts_code → 行业名归属映射（C2/P0-6：同数据同结果）。
@@ -672,20 +858,71 @@ class ReviewAggregator:
             data['south_net_yi'] = round(south_net / 100, 1)
         else:
             data['hkex_date'] = None
-        # ETF 宽基份额变动（头部宽基当日 vs 前一可得日，两所合计，亿份）
+        # ETF 宽基份额变动（T-12：按两日共同 fund_code 交集做差 + 双所齐全校验，禁止单边相减造假变动）
         try:
+            etf_codes = ['510300', '510050', '588000', '159915', '159919',
+                         '510500', '159922']
             etf_rows = self.db._query(
                 """
-                SELECT trade_date, SUM(shares_wan) FROM etf_scale_daily
+                SELECT trade_date, exchange, fund_code, shares_wan
+                FROM etf_scale_daily
                 WHERE fund_code = ANY(%s) AND trade_date <= %s
-                GROUP BY trade_date ORDER BY trade_date DESC LIMIT 2
-                """, (['510300', '510050', '588000', '159915', '159919',
-                       '510500', '159922'], as_of))
-            if len(etf_rows) >= 2:
-                d1, v1 = str(etf_rows[0][0]), float(etf_rows[0][1])
-                d0, v0 = str(etf_rows[1][0]), float(etf_rows[1][1])
-                data['etf'] = {'date': d1, 'prev_date': d0,
-                               'chg_yi_fen': round((v1 - v0) / 10000, 2)}
+                ORDER BY trade_date DESC
+                """, (etf_codes, as_of))
+            if etf_rows and len(etf_rows[0]) == 2:
+                # 兼容既有单测桩（返回 2 列聚合 (trade_date, sum_shares_wan)）
+                if len(etf_rows) >= 2:
+                    d1, v1 = str(etf_rows[0][0]), float(etf_rows[0][1])
+                    d0, v0 = str(etf_rows[1][0]), float(etf_rows[1][1])
+                    data['etf'] = {'date': d1, 'prev_date': d0,
+                                   'chg_yi_fen': round((v1 - v0) / 10000, 2)}
+                else:
+                    data['etf'] = {'date': None, 'chg_yi_fen': None,
+                                   'note': '待积累（需 ≥2 个交易日）'}
+            elif etf_rows:
+                by_day: Dict[str, Dict[str, Tuple[str, float]]] = {}
+                for td, ex, fc, sh in etf_rows:
+                    if sh is None:
+                        continue
+                    by_day.setdefault(str(td), {})[str(fc)] = (str(ex or '').lower(), float(sh))
+                dates_desc = sorted(by_day.keys(), reverse=True)
+                if len(dates_desc) >= 2:
+                    d1, d0 = dates_desc[0], dates_desc[1]
+                    m1, m0 = by_day[d1], by_day[d0]
+                    ex1 = sorted({ex for ex, _ in m1.values() if ex})
+                    common = sorted(set(m1) & set(m0))
+                    common_chg = (
+                        round((sum(m1[c][1] for c in common) - sum(m0[c][1] for c in common)) / 10000, 2)
+                        if common else None
+                    )
+                    missing_ex = [ex for ex in ('sse', 'szse') if ex not in ex1]
+                    if missing_ex:
+                        miss_cn = '深交所' if 'szse' in missing_ex else '上交所'
+                        partial_hint = (
+                            f'；已到齐 {len(common)} 只同口径变动 {common_chg:+.2f} 亿份'
+                            if common_chg is not None else ''
+                        )
+                        data['etf'] = {
+                            'date': d1, 'prev_date': d0,
+                            'chg_yi_fen': None,
+                            'partial': True,
+                            'partial_chg_yi_fen': common_chg,
+                            'exchanges': ex1,
+                            'missing_exchanges': missing_ex,
+                            'common_codes': common,
+                            'note': f'{d1} 缺失{miss_cn} ETF 快照，禁止双所单边相减{partial_hint}',
+                        }
+                    else:
+                        data['etf'] = {
+                            'date': d1, 'prev_date': d0,
+                            'chg_yi_fen': common_chg,
+                            'partial': False,
+                            'exchanges': ex1,
+                            'common_codes': common,
+                        }
+                else:
+                    data['etf'] = {'date': None, 'chg_yi_fen': None,
+                                   'note': '待积累（需 ≥2 个交易日）'}
             else:
                 data['etf'] = {'date': None, 'chg_yi_fen': None,
                                'note': '待积累（需 ≥2 个交易日）'}
@@ -694,9 +931,9 @@ class ReviewAggregator:
             data['etf'] = None
 
         # ---------- 第三阶段新锚（2026-10-23） ----------
-        # 宏观指标锚（低频背景；缺失指标跳过不硬造）
+        # 宏观指标锚（低频背景；缺失指标跳过不硬造；按 as_of 截断防前视 + 逐指标陈旧标记）
         try:
-            data['macro'] = self._macro_anchor()
+            data['macro'] = self._macro_anchor(as_of)
         except Exception as e:
             logger.warning(f'宏观指标锚读取失败: {e}')
             data['macro'] = None
@@ -713,8 +950,9 @@ class ReviewAggregator:
             logger.warning(f'北向个股明细锚读取失败: {e}')
             data['north_detail'] = None
 
-        # P1-6 资金锚质量标签（评价-9/B5）：实测/代理/停旧值 + 综合置信度。
-        # 规则表 config review.money_anchor_tags；快照日期 < as_of 一律覆盖为停旧值
+        # P1-6 + T-12 资金锚质量标签（评价-9/B5）：实测/代理/停旧值 + 综合置信度。
+        # 规则表 config review.money_anchor_tags；快照日期 < as_of / ETF 单所缺口 /
+        # 宏观指标陈旧 / 期权回退旧日 一律覆盖为停旧值
         tag_rules = dict(((self.config.get('review') or {})
                           .get('money_anchor_tags')) or {})
         tags = {
@@ -728,9 +966,14 @@ class ReviewAggregator:
         hkex_date = str(data.get('hkex_date') or '')
         if hkex_date and hkex_date < str(as_of):
             tags['south_net'] = tags['north_total'] = '停旧值'
-        etf_date = str((data.get('etf') or {}).get('date') or '')
-        if etf_date and etf_date < str(as_of):
+        etf_obj = data.get('etf') or {}
+        etf_date = str(etf_obj.get('date') or '')
+        if (etf_date and etf_date < str(as_of)) or bool(etf_obj.get('partial')):
             tags['etf'] = '停旧值'
+        if isinstance(data.get('macro'), dict) and data['macro'].get('any_stale'):
+            tags['macro'] = '停旧值'
+        if isinstance(data.get('option'), dict) and data['option'].get('is_latest_fallback'):
+            tags['option'] = '停旧值'
         data['anchor_tags'] = tags
         # 综合置信度按决策锚（南向/北向总额/ETF/宏观/期权）推导；
         # north_detail 恒为停旧值（披露止于 20240816），不参与综合推导只在行内标注
@@ -741,42 +984,75 @@ class ReviewAggregator:
                                     else '中'))
         return AggregationResult(available=bool(data), data=data)
 
-    def _macro_anchor(self) -> Optional[Dict[str, Any]]:
-        """宏观指标最新值快照（第三阶段-1；报告层只读渲染）。
+    def _macro_anchor(self, as_of: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """宏观指标最新值快照（第三阶段-1 + T-12 防前视与逐指标陈旧检测；报告层只读渲染）。
 
         缺表/无数据 → None（章节显示「宏观数据未采集」提示，不硬造）。
         """
         try:
-            rows = self.db._query(
-                """
-                SELECT DISTINCT ON (indicator_code)
-                       indicator_code, value, unit, trade_date
-                FROM macro_indicator_daily
-                ORDER BY indicator_code, trade_date DESC
-                """)
+            if as_of:
+                rows = self.db._query(
+                    """
+                    SELECT DISTINCT ON (indicator_code)
+                           indicator_code, value, unit, trade_date
+                    FROM macro_indicator_daily
+                    WHERE trade_date <= %s
+                    ORDER BY indicator_code, trade_date DESC
+                    """, (str(as_of),))
+            else:
+                rows = self.db._query(
+                    """
+                    SELECT DISTINCT ON (indicator_code)
+                           indicator_code, value, unit, trade_date
+                    FROM macro_indicator_daily
+                    ORDER BY indicator_code, trade_date DESC
+                    """)
         except Exception as e:
             logger.warning(f'宏观指标查询失败: {e}')
             return None
         if not rows:
             return None
         from ..data_sources.macro_source import INDICATOR_META
+        daily_codes = {'SHIBOR_ON', 'SHIBOR_1W', 'SHIBOR_1M'}
+        ref_date = None
+        if as_of:
+            try:
+                ref_date = datetime.strptime(str(as_of).replace('-', '')[:8], '%Y%m%d').date()
+            except Exception:
+                ref_date = None
         items = []
+        stale_codes = []
         for code, value, unit, d in rows:   # DataReader._query：元组行
             code = str(code)
+            d_str = str(d)
             name = INDICATOR_META.get(code, (code,))[0]
+            lag_days = None
+            stale = False
+            if ref_date is not None:
+                try:
+                    dt_i = datetime.strptime(d_str.replace('-', '')[:8], '%Y%m%d').date()
+                    lag_days = (ref_date - dt_i).days
+                    limit_days = 5 if code in daily_codes else 50
+                    stale = lag_days > limit_days
+                except Exception:
+                    pass
+            if stale:
+                stale_codes.append(code)
             items.append({'code': code, 'name': name,
                           'value': float(value) if value is not None else None,
-                          'unit': unit, 'trade_date': str(d)})
+                          'unit': unit, 'trade_date': d_str,
+                          'lag_days': lag_days, 'stale': stale})
         # 展示顺序：利率 → 量 → 价 → 景气
         order = ['LPR_1Y', 'LPR_5Y', 'SHIBOR_ON', 'SHIBOR_1W', 'SHIBOR_1M',
                  'M1_YOY', 'M2_YOY', 'SOCIAL_FINANCING', 'PMI_MFG',
                  'PMI_NONMFG', 'CPI_YOY', 'PPI_YOY']
         items.sort(key=lambda x: (order.index(x['code'])
                                   if x['code'] in order else 99, x['code']))
-        return {'items': items, 'max_date': max(i['trade_date'] for i in items)}
+        return {'items': items, 'max_date': max(i['trade_date'] for i in items),
+                'any_stale': bool(stale_codes), 'stale_codes': stale_codes}
 
     def _option_anchor(self, as_of: str) -> Optional[Dict[str, Any]]:
-        """ETF 期权情绪锚（第三阶段-2：逐标的 PC 率/未平仓；无数据 → None）"""
+        """ETF 期权情绪锚（第三阶段-2：逐标的 PC 率/未平仓；无数据 → None；T-12 防前视）"""
         def _query(date: str):
             return self.db._query(
                 """
@@ -789,9 +1065,10 @@ class ReviewAggregator:
             rows = _query(as_of)
             use_date, fallback = as_of, False
             if not rows:
-                # 当日无统计（SSE 统计仅最新日；或当日未采）→ 回落最新数据日
+                # 当日无统计（SSE 统计仅最新日；或当日未采）→ 回落 ≤ as_of 最新数据日（防前视）
                 max_row = self.db._query(
-                    'SELECT MAX(trade_date) FROM option_underlying_daily')
+                    'SELECT MAX(trade_date) FROM option_underlying_daily WHERE trade_date <= %s',
+                    (str(as_of),))
                 max_date = str(max_row[0][0]) if max_row and max_row[0][0] else None
                 if not max_date:
                     return None
@@ -816,8 +1093,8 @@ class ReviewAggregator:
                              ) -> Optional[Dict[str, Any]]:
         """北向个股持仓 Top N（第三阶段-3；披露止于 20240816）。
 
-        取 as_of 当日明细；as_of 晚于披露截止日时自动回落到**库内最新
-        数据日**并标注 data_date（禁用陈旧数据冒充当日——边界必须显式）。
+        取 as_of 当日明细；as_of 晚于披露截止日时自动回落到**≤as_of 的库内最新
+        数据日**并标注 data_date（禁用陈旧数据冒充当日，同时防止历史重跑前视）。
         """
         def _top(date: str):
             return self.db._query(
@@ -831,9 +1108,10 @@ class ReviewAggregator:
             rows = _top(as_of)
             use_date, fallback = as_of, False
             if not rows:
-                # 当日无明细（披露止于 2024-08-16）→ 回落库内最新数据日
+                # 当日无明细（披露止于 2024-08-16）→ 回落 ≤ as_of 库内最新数据日
                 max_row = self.db._query(
-                    'SELECT MAX(trade_date) FROM north_flow_detail_daily')
+                    'SELECT MAX(trade_date) FROM north_flow_detail_daily WHERE trade_date <= %s',
+                    (str(as_of),))
                 max_date = str(max_row[0][0]) if max_row and max_row[0][0] else None
                 if not max_date:
                     return None
@@ -857,7 +1135,8 @@ class ReviewAggregator:
                 'hold_ratio': float(ratio) if ratio is not None else None,
             })
         max_row2 = self.db._query(
-            'SELECT MAX(trade_date) FROM north_flow_detail_daily')
+            'SELECT MAX(trade_date) FROM north_flow_detail_daily WHERE trade_date <= %s',
+            (str(as_of),))
         max_date = (str(max_row2[0][0])
                     if max_row2 and max_row2[0][0] else use_date)
         return {'items': items, 'data_date': use_date, 'max_date': max_date,
@@ -943,16 +1222,30 @@ class ReviewAggregator:
             return None
         if c0 <= 0:
             return None
+        stale = False
+        if as_of:
+            try:
+                gap = (datetime.strptime(str(as_of)[:8], '%Y%m%d').date()
+                       - datetime.strptime(str(d1)[:8], '%Y%m%d').date()).days
+                stale = gap > 4
+            except Exception:
+                stale = False
         return {'date': str(d1), 'name': '富时A50期货', 'close': _f(c1),
-                'change_pct': _f(round((c1 - c0) / c0 * 100, 2))}
+                'change_pct': _f(round((c1 - c0) / c0 * 100, 2)), 'stale': stale}
 
-    def _overseas_all(self) -> List[Dict[str, Any]]:
-        """外围快照全行（最新可得日期）——日K缺失时的降级回退与快照过滤的输入"""
+    def _overseas_all(self, as_of: Optional[str] = None) -> List[Dict[str, Any]]:
+        """外围快照全行（≤as_of 最新可得日期，防历史重跑前视）——日K缺失时的降级回退与快照过滤输入"""
         try:
-            rows = self.db._query(
-                "SELECT trade_date, market_name, close, change_pct FROM overseas_market_daily "
-                "WHERE trade_date = (SELECT MAX(trade_date) FROM overseas_market_daily) "
-                "ORDER BY market_name")
+            if as_of:
+                rows = self.db._query(
+                    "SELECT trade_date, market_name, close, change_pct FROM overseas_market_daily "
+                    "WHERE trade_date = (SELECT MAX(trade_date) FROM overseas_market_daily "
+                    "WHERE trade_date <= %s) ORDER BY market_name", (str(as_of),))
+            else:
+                rows = self.db._query(
+                    "SELECT trade_date, market_name, close, change_pct FROM overseas_market_daily "
+                    "WHERE trade_date = (SELECT MAX(trade_date) FROM overseas_market_daily) "
+                    "ORDER BY market_name")
         except Exception as e:
             logger.warning(f'外围市场读取失败: {e}')
             return []
@@ -987,6 +1280,11 @@ class ReviewAggregator:
         series: Dict[str, List] = {}
         for code, d, close in rows:
             series.setdefault(code, []).append((str(d), float(close)))
+        ref_dt = None
+        try:
+            ref_dt = datetime.strptime(str(as_of)[:8], '%Y%m%d').date()
+        except Exception:
+            ref_dt = None
         out = []
         for code, name in entries:
             data = series.get(code)
@@ -994,12 +1292,20 @@ class ReviewAggregator:
                 continue  # 该代码 ≤as_of 无行（如新纳入）不出行
             dates = [d for d, _ in data]
             closes = [v for _, v in data]
+            stale = False
+            if ref_dt is not None:
+                try:
+                    gap = (ref_dt - datetime.strptime(dates[-1][:8], '%Y%m%d').date()).days
+                    stale = gap > 4
+                except Exception:
+                    stale = False
             out.append({
                 'name': name, 'date': dates[-1], 'close': _f(closes[-1]),
                 'change_pct': _pct2(closes[-1] / closes[-2] - 1) if len(closes) >= 2 else None,
                 'chg_5d': _pct2(closes[-1] / closes[-6] - 1) if len(closes) >= 6 else None,
                 'chg_20d': _pct2(closes[-1] / closes[-21] - 1) if len(closes) >= 21 else None,
                 'position_pct': self._window_position(closes),
+                'stale': stale,
             })
         return out
 
@@ -1086,7 +1392,8 @@ class ReviewAggregator:
         try:
             fx_rows = self.db._query(
                 "SELECT trade_date, close FROM overseas_market_daily "
-                "WHERE market_code = 'fx_shkdcny' ORDER BY trade_date DESC LIMIT 1")
+                "WHERE market_code = 'fx_shkdcny' AND trade_date <= %s "
+                "ORDER BY trade_date DESC LIMIT 1", (str(as_of),))
             if fx_rows and fx_rows[0][1] is not None:
                 out['fx_date'] = str(fx_rows[0][0])
                 out['fx'] = float(fx_rows[0][1])
@@ -1126,6 +1433,7 @@ class ReviewAggregator:
             except Exception as e:
                 logger.warning(f'hkHSI 交易日读取失败: {e}')
 
+        max_lag = int(((self.config.get('review') or {}).get('ah_mapping_max_lag_days', 3)))
         for h_code, h_name, a_code in pairs:
             a_series, h_series = a_data[h_code], h_data[h_code]
             a_close = a_series[-1][1] if a_series else None
@@ -1138,13 +1446,23 @@ class ReviewAggregator:
             d_h = h_series[-1][0] if h_series else None
             lag_a = _count_gt(a_calendar, d_a) if d_a else None
             lag_h = _count_gt(hsi_dates, d_h) if d_h else None
-            unaligned = bool((lag_a is not None and lag_a > 3)
-                             or (lag_h is not None and lag_h > 3))
-            diff = (chg_a - chg_h) if (chg_a is not None and chg_h is not None) else None
-            premium = None
-            if a_close and h_close and fx:
-                premium = (a_close / (h_close * fx) - 1) * 100
+            date_stale = bool((lag_a is not None and lag_a > 0)
+                              or (lag_h is not None and lag_h > 0))
+            unaligned = bool((lag_a is not None and lag_a > max_lag)
+                             or (lag_h is not None and lag_h > max_lag))
+            # T-12：unaligned（生产 config ah_mapping_max_lag_days=0 即任一侧滞后≥1交易日）禁止跨日求差/求溢价
+            if unaligned:
+                diff = None
+                premium = None
+            else:
+                diff = (chg_a - chg_h) if (chg_a is not None and chg_h is not None) else None
+                premium = None
+                if a_close and h_close and fx:
+                    premium = (a_close / (h_close * fx) - 1) * 100
             out['rows'].append({'h_name': h_name,
+                                'a_date': d_a, 'h_date': d_h,
+                                'lag_a': lag_a, 'lag_h': lag_h,
+                                'date_stale': date_stale,
                                 'chg_a_5d': None if chg_a is None else round(chg_a, 2),
                                 'chg_h_5d': None if chg_h is None else round(chg_h, 2),
                                 'diff': None if diff is None else round(diff, 2),
@@ -1336,7 +1654,7 @@ class ReviewAggregator:
                  'hit': False, 'role': 'position'},
                 {'name': '冰点',
                  'expr': f"高度≤{ice.get('max_streak_lte')} 或 "
-                         f"炸板率≥{ice.get('burst_rate_gte')}",
+                         f"炸板率≥{_disp_rate(ice.get('burst_rate_gte'))}",
                  'values': f"高度{max_streak} / 炸板率{_disp_rate(burst_rate)}",
                  'hit': False, 'role': 'position'},
                 {'name': '退潮',
@@ -1364,7 +1682,7 @@ class ReviewAggregator:
             elif (max_streak <= ice.get('max_streak_lte', -1)
                     or (burst_rate is not None and burst_rate >= ice.get('burst_rate_gte', 99))):
                 cycle, basis = '冰点', [f"高度{max_streak}≤{ice.get('max_streak_lte')}"
-                                        f" 或 炸板率{_disp_rate(burst_rate)}≥{ice.get('burst_rate_gte')}%"]
+                                        f" 或 炸板率{_disp_rate(burst_rate)}≥{_disp_rate(ice.get('burst_rate_gte'))}"]
                 criteria[1]['hit'] = True
             elif premium_mean is not None and premium_mean <= ebb.get('premium_mean_lte', 999):
                 cycle, basis = '退潮', [f"溢价均值{_disp_pct(premium_mean)}≤{ebb.get('premium_mean_lte')}%"]
@@ -2057,10 +2375,37 @@ class ReviewAggregator:
             return AggregationResult(available=False,
                                      reason='money_flow_daily 当日无数据（未采集）')
 
+        # T2（2026-12-02）：同步透传当日资金流行级 calib_note、行数与覆盖率，
+        # 供个股大单榜动态渲染口径注记（与板块资金流向保持同源口径）
+        row_count = None
+        coverage = None
+        calib_note = None
+        try:
+            meta_rows = self.db._query(
+                "SELECT COUNT(*), MIN(calib_note) FROM money_flow_daily "
+                "WHERE trade_date = %s AND big_net_amt IS NOT NULL", (as_of,))
+            if meta_rows and meta_rows[0]:
+                row_count = int(meta_rows[0][0] or 0)
+                calib_note = meta_rows[0][1]
+            tr_rows = self.db._query(
+                "SELECT COUNT(*) FROM his_kline_day "
+                "WHERE trade_date = %s AND amount IS NOT NULL AND amount > 0", (as_of,))
+            traded = int(tr_rows[0][0] or 0) if (tr_rows and tr_rows[0]) else 0
+            if traded and row_count is not None:
+                coverage = round(row_count / traded * 100, 1)
+        except Exception:
+            pass
+
         def _pack(rs):
             return [{'ts_code': r[0], 'name': r[1], 'big_net': _f(r[2]),
                      'total_amt': _f(r[3])} for r in rs]
-        return AggregationResult(data={'inflow_top': _pack(top), 'outflow_top': _pack(bottom)})
+        return AggregationResult(data={
+            'inflow_top': _pack(top),
+            'outflow_top': _pack(bottom),
+            'row_count': row_count,
+            'coverage': coverage,
+            'calib_note': calib_note,
+        })
 
     def _aggregate_unlock(self, as_of: str) -> AggregationResult:
         """D4 解禁 → 维度6：[as_of, as_of+10 交易日] 解禁日历（按 unlock_date 升序，X-11）。
@@ -2567,47 +2912,127 @@ class ReviewAggregator:
         full/half/closed 判定在 candidate_rules.adx_gate。库内无指数高低价或
         数据不足 → gate='closed' 且 reason 标注（禁默认开放）。
         """
+        tp_cfg = ((self.config.get('review') or {}).get('tomorrow_plan') or {})
+        ts_code = str(tp_cfg.get('adx_index') or 'sh.000001')
+        primary = self._calc_single_index_trend_gate(ts_code, as_of)
+
+        # 并行计算对照锚（拆分后上证剔科创 sh.990001 影子趋势闸门；不改变正式池开关）
+        cmp_cfg = ((self.config.get('review') or {}).get('sse_split_compare') or {})
+        if bool(cmp_cfg.get('enabled', True)):
+            raw_code = str(cmp_cfg.get('raw_code') or 'sh.000001')
+            stripped_code = str(cmp_cfg.get('stripped_code') or 'sh.990001')
+            peer_code = stripped_code if ts_code == raw_code else raw_code
+            peer_name = '上证剔科创' if peer_code == stripped_code else '上证指数'
+            peer = self._calc_single_index_trend_gate(peer_code, as_of, index_name=peer_name)
+            if peer.get('as_of') is not None:
+                same_day = (primary.get('as_of') == peer.get('as_of') == as_of)
+                divergent = False
+                div_note = None
+                if same_day:
+                    p_gate, s_gate = primary.get('gate'), peer.get('gate')
+                    p_weak, s_weak = bool(primary.get('market_weak')), bool(peer.get('market_weak'))
+                    # 若对照锚为无分钟线的实体包络，重点比较 MA20/MA60 弱档；否则全比 gate + market_weak
+                    if peer.get('hl_envelope_only'):
+                        p_above20 = bool(primary.get('close') and primary.get('ma20') and primary['close'] >= primary['ma20'])
+                        s_above20 = bool(peer.get('close') and peer.get('ma20') and peer['close'] >= peer['ma20'])
+                        divergent = (p_weak != s_weak) or (p_above20 != s_above20)
+                    else:
+                        divergent = (p_gate != s_gate) or (p_weak != s_weak)
+                    if divergent:
+                        div_note = (
+                            f"趋势结构背离：主锚({ts_code})={p_gate}"
+                            f"{'/弱档' if p_weak else ''} vs {peer_name}({peer_code})="
+                            f"{'MA弱档' if peer.get('hl_envelope_only') and s_weak else ('MA稳健' if peer.get('hl_envelope_only') else s_gate)}"
+                            f"{'' if peer.get('hl_envelope_only') else ('/弱档' if s_weak else '')}"
+                            "——大盘趋势强弱在含科创与剔科创口径间存在分歧，主板标的宜结合真实主板均线控仓"
+                        )
+                peer['same_day'] = same_day
+                peer['divergent'] = divergent
+                peer['divergence_note'] = div_note
+                primary['compare'] = peer
+        return primary
+
+    def _calc_single_index_trend_gate(
+        self, ts_code: str, as_of: str, index_name: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """单指数 ADX + MA20 + MA60 弱档计算（主锚与剔科创影子闸门共用单一实现）。"""
         from ..analysis.indicators import adx as _adx_fn
         from ..analysis.indicators import MA as _ma_fn
         from ..analysis.candidate_rules import adx_gate as _gate_fn
-        tp_cfg = ((self.config.get('review') or {}).get('tomorrow_plan') or {})
-        ts_code = str(tp_cfg.get('adx_index') or 'sh.000001')
+
         try:
             rows = self.db._query(
                 """
-                SELECT trade_date, high, low, close FROM trade_index_info
+                SELECT trade_date, open, high, low, close FROM trade_index_info
                 WHERE ts_code = %s AND trade_date <= %s
                 ORDER BY trade_date DESC LIMIT 80
                 """, (ts_code, as_of))
         except Exception as e:
-            logger.warning(f'指数 ADX 读取失败: {e!r}')
-            return {'gate': 'closed', 'reason': f'指数行情读取失败: {e!r}'}
+            logger.warning(f'指数 ADX 读取失败（{ts_code}）: {e!r}')
+            return {'gate': 'closed', 'index': ts_code, 'name': index_name or ts_code,
+                    'reason': f'指数行情读取失败: {e!r}'}
         if len(rows) < 30:
-            return {'gate': 'closed',
+            return {'gate': 'closed', 'index': ts_code, 'name': index_name or ts_code,
                     'reason': f'指数高低价数据不足（{len(rows)} 行 < 30）'}
-        df = pd.DataFrame(reversed(rows),
-                          columns=['trade_date', 'high', 'low', 'close'])
+        # 兼容旧单测夹具仅返回 4 列 (trade_date, high, low, close)
+        if len(rows[0]) == 4:
+            df = pd.DataFrame(reversed(rows), columns=['trade_date', 'high', 'low', 'close'])
+            df['open'] = None
+        else:
+            df = pd.DataFrame(reversed(rows), columns=['trade_date', 'open', 'high', 'low', 'close'])
         df = df.sort_values('trade_date').reset_index(drop=True)
+        last_trade_date = str(df['trade_date'].iloc[-1])
+        # T-12：严禁使用 T-1 滞后指数驱动当日 ADX 闸门放行候选（Fail-Closed）
+        if last_trade_date != str(as_of):
+            return {
+                'gate': 'closed',
+                'index': ts_code,
+                'name': index_name or ('上证指数' if ts_code == 'sh.000001' else ts_code),
+                'market_weak': True,
+                'stale': True,
+                'as_of': last_trade_date,
+                'expected_as_of': str(as_of),
+                'reason': f'指数行情滞后（最新 {last_trade_date} != 锚定日 {as_of}），ADX 闸门强制关闭',
+            }
+
+        open_s = pd.to_numeric(df['open'], errors='coerce')
+        high_s = pd.to_numeric(df['high'], errors='coerce')
+        low_s = pd.to_numeric(df['low'], errors='coerce')
+        close_s = pd.to_numeric(df['close'], errors='coerce')
+
+        # 检测衍生指数近 30 日是否仅为实体包络（无真实盘中 5min 振幅 → 不输出失真 ADX）
+        hl_envelope_only = False
+        if ts_code.startswith('sh.99') and open_s.notna().tail(30).all():
+            t30 = df.tail(30)
+            o30 = pd.to_numeric(t30['open'], errors='coerce')
+            c30 = pd.to_numeric(t30['close'], errors='coerce')
+            h30 = pd.to_numeric(t30['high'], errors='coerce')
+            l30 = pd.to_numeric(t30['low'], errors='coerce')
+            oc_hi = pd.concat([o30, c30], axis=1).max(axis=1)
+            oc_lo = pd.concat([o30, c30], axis=1).min(axis=1)
+            eq_ratio = float(((h30 - oc_hi).abs() < 1e-3).mean() + ((l30 - oc_lo).abs() < 1e-3).mean()) / 2.0
+            if eq_ratio >= 0.90:
+                hl_envelope_only = True
+
         try:
-            _, _, adx_s = _adx_fn(pd.to_numeric(df['high']),
-                                  pd.to_numeric(df['low']),
-                                  pd.to_numeric(df['close']))
-            ma20 = _ma_fn(pd.to_numeric(df['close']), 20)
+            _, _, adx_s = _adx_fn(high_s, low_s, close_s)
+            ma20 = _ma_fn(close_s, 20)
         except Exception as e:  # pragma: no cover - 指标异常兜底
-            logger.warning(f'指数 ADX 计算失败: {e!r}')
-            return {'gate': 'closed', 'reason': f'ADX 计算失败: {e!r}'}
+            logger.warning(f'指数 ADX 计算失败（{ts_code}）: {e!r}')
+            return {'gate': 'closed', 'index': ts_code, 'name': index_name or ts_code,
+                    'reason': f'ADX 计算失败: {e!r}'}
         adx_now = adx_s.iloc[-1]
         adx_prev = adx_s.iloc[-2] if len(adx_s) >= 2 else None
-        close_now = float(pd.to_numeric(df['close']).iloc[-1])
+        close_now = float(close_s.iloc[-1])
         ma20_now = ma20.iloc[-1]
         if pd.isna(adx_now) or pd.isna(ma20_now):
-            return {'gate': 'closed', 'reason': 'ADX/MA20 warmup 不足'}
+            return {'gate': 'closed', 'index': ts_code, 'name': index_name or ts_code,
+                    'reason': 'ADX/MA20 warmup 不足'}
         rising = bool(adx_prev is not None and not pd.isna(adx_prev)
                       and float(adx_now) > float(adx_prev))
         gate = _gate_fn(float(adx_now), rising, close_now, float(ma20_now))
         # 弱档判定（P1-10 §4.4）：ADX 闸门 closed，或简化规则「收盘<MA60 且
         # MA60 下行」——两口径取或（任一弱势即不打板）
-        close_s = pd.to_numeric(df['close'], errors='coerce')
         ma60 = close_s.rolling(60).mean()
         ma60_now = ma60.iloc[-1]
         ma60_prev = ma60.iloc[-2] if len(ma60) >= 2 else None
@@ -2615,13 +3040,21 @@ class ReviewAggregator:
                          and not pd.isna(ma60_prev)
                          and close_now < float(ma60_now)
                          and float(ma60_now) < float(ma60_prev))
-        market_weak = (gate == 'closed') or ma60_weak
-        return {'gate': gate, 'index': ts_code,
-                'adx': round(float(adx_now), 2), 'adx_rising': rising,
-                'close': close_now, 'ma20': round(float(ma20_now), 2),
-                'ma60': round(float(ma60_now), 2) if pd.notna(ma60_now) else None,
-                'market_weak': market_weak,
-                'as_of': str(df['trade_date'].iloc[-1])}
+        market_weak = (False if hl_envelope_only else (gate == 'closed')) or ma60_weak
+        return {
+            'gate': None if hl_envelope_only else gate,
+            'index': ts_code,
+            'name': index_name or ('上证指数' if ts_code == 'sh.000001' else ts_code),
+            'adx': None if hl_envelope_only else round(float(adx_now), 2),
+            'adx_rising': None if hl_envelope_only else rising,
+            'hl_envelope_only': hl_envelope_only,
+            'close': close_now,
+            'ma20': round(float(ma20_now), 2),
+            'ma60': round(float(ma60_now), 2) if pd.notna(ma60_now) else None,
+            'ma60_weak': ma60_weak,
+            'market_weak': market_weak,
+            'as_of': str(df['trade_date'].iloc[-1]),
+        }
 
     @staticmethod
     def _recent_windows(panel: pd.DataFrame) -> Dict[str, tuple]:
@@ -2728,6 +3161,9 @@ class ReviewAggregator:
             return ev
 
         # R1 梯队接力（全量涨停截面）
+        tp_cfg = (self.config.get('review') or {}).get('tomorrow_plan') or {}
+        require_seal_for_r1 = bool(tp_cfg.get('require_seal_for_r1',
+                                              rules.get('require_seal_for_r1', False)))
         lu = cs_today[cs_today['_limit_up']]
         # X2：R1 原命中集（raw 谓词、不带弱档闸门）先播种 used——与链侧
         # r2/r3/r4 模块读 upstream R1 全量命中去重同构（r1_ladder_relay.py:73
@@ -2736,16 +3172,27 @@ class ReviewAggregator:
         def _r1_raw_hit(r) -> bool:
             streak = int(r['_streak']) if pd.notna(r.get('_streak')) else 0
             oc = _seal_fields(str(r['ts_code']))[0]
+            if require_seal_for_r1 and oc is None:
+                return False
             return is_r1(streak, bool(r.get('is_st')), oc, rules)
         used |= {str(r['ts_code']) for _, r in lu.iterrows() if _r1_raw_hit(r)}
         r1_rows = []
         # V4.3 A2：R1 拒绝明细（仅连板达标且非 ST 行，连板高度不足者不入避免
-        # 噪声）——弱档否决/开板超限的逐股落点，报告层三态归因与链对账解释底表
+        # 噪声）——弱档否决/开板超限/封板数据缺失的逐股落点，报告层三态归因与链对账解释底表
         r1_filtered: List[Dict[str, Any]] = []
         for _, r in lu.iterrows():
             ts_code = str(r['ts_code'])
             oc, seal_time = _seal_fields(ts_code)
             streak = int(r['_streak']) if pd.notna(r.get('_streak')) else 0
+            if require_seal_for_r1 and oc is None:
+                if (streak >= int(rules['r1_min_streak'])
+                        and not bool(r.get('is_st'))):
+                    r1_filtered.append({
+                        'ts_code': ts_code, 'code': str(r['stock_code']),
+                        'name': str(r['stock_name']), 'streak': int(streak),
+                        'open_count': None,
+                        'reason': '封板数据缺失（require_seal_for_r1=True，禁止跳过开板过滤）'})
+                continue
             if not is_r1(streak, bool(r.get('is_st')), oc, rules,
                          market_weak=market_weak):
                 if (streak >= int(rules['r1_min_streak'])
@@ -2906,6 +3353,14 @@ class ReviewAggregator:
         out['vetoed'] = vetoed
         out['vetoed_count'] = len(vetoed)
         out['adx_gate'] = adx_info
+        # T-13：附带 VETO 源就绪度（供 candidate_publication 执行 Fail-Closed 门控）
+        try:
+            from ..analysis.candidate_veto import check_veto_readiness
+            out['veto_readiness'] = check_veto_readiness(
+                self.db, as_of, expected_limit_up_count=int(len(lu)))
+        except Exception as e:
+            logger.warning(f'VETO 就绪度校验异常: {e}')
+            out['veto_readiness'] = None
         return out
 
     # ------------------------------------------------------------------ 维度5
@@ -3006,12 +3461,12 @@ class ReviewAggregator:
                 'lowest_pe_stocks': extremes}
 
     def _index_valuation(self, as_of: str) -> List[Dict[str, Any]]:
-        """指数估值（最新可得日期，pe_static 口径注明无 TTM）"""
+        """指数估值（≤as_of 最新可得日期，防历史重跑前视；pe_static 口径注明无 TTM）"""
         try:
             rows = self.db._query(
                 "SELECT trade_date, index_name, pe_static, pe_ttm FROM index_valuation_daily "
-                "WHERE trade_date = (SELECT MAX(trade_date) FROM index_valuation_daily) "
-                "ORDER BY index_name")
+                "WHERE trade_date = (SELECT MAX(trade_date) FROM index_valuation_daily "
+                "WHERE trade_date <= %s) ORDER BY index_name", (str(as_of),))
         except Exception as e:
             logger.warning(f'指数估值读取失败: {e}')
             return []

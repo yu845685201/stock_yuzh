@@ -14,7 +14,11 @@ from pathlib import Path
 
 import pytest
 
+_REPO_SKILL = (Path(__file__).resolve().parents[3] / "skills" /
+               "stock-analysis-chain" / "SKILL.md")
 _USER_SKILL = Path.home() / ".workbuddy" / "skills" / "stock-analysis-chain" / "SKILL.md"
+_AGENTS_SKILL = Path.home() / ".agents" / "skills" / "stock-analysis-chain" / "SKILL.md"
+_CODEX_SKILL = Path.home() / ".codex" / "skills" / "stock-analysis-chain" / "SKILL.md"
 _WS_SKILL = (Path(__file__).resolve().parents[4] / ".workbuddy" / "skills" /
              "stock-analysis-chain" / "SKILL.md")
 _ZCODE_SKILL = (Path(__file__).resolve().parents[4] / ".zcode" / "skills" /
@@ -23,6 +27,25 @@ _ZCODE_CHECK = (_ZCODE_SKILL.parent / "scripts" / "check_digest_numbers.py")
 _BUDGET = Path(__file__).resolve().parent / "prompt_budget.json"
 
 pytestmark = pytest.mark.skipif(not _USER_SKILL.exists(), reason="用户级 SKILL.md 不存在")
+
+
+class TestSSOTMultiClientSync:
+    """T5（2026-12-02）：仓库母版 skills/stock-analysis-chain 与 Antigravity/Codex/WorkBuddy 一致。"""
+
+    def test_repo_ssot_in_sync_with_clients(self):
+        if not _REPO_SKILL.exists():
+            pytest.skip("仓库母版 SKILL.md 不存在")
+        master = _REPO_SKILL.read_bytes()
+        for label, path in (
+            ("workbuddy", _USER_SKILL),
+            ("antigravity(~/.agents)", _AGENTS_SKILL),
+            ("codex(~/.codex)", _CODEX_SKILL),
+        ):
+            if not path.exists():
+                continue
+            assert path.read_bytes() == master, (
+                f"{label} 副本与仓库母版不一致——请运行 stock_yuzh/scripts/sync_skill.sh 同步"
+            )
 
 
 class TestZcodeCopyInSync:

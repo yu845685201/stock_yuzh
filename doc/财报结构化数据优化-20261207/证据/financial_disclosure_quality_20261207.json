@@ -1,0 +1,3154 @@
+{
+  "checked_at": "2026-12-07T10:21:40.384619",
+  "scope": "stock_analysis_uat read only; exact body title uses repository parser plus semantic exclusions; broad potential evidence also includes same-period summaries, English and correction notices, even canceled notices; comparison is to existing database corpus, not external authoritative truth",
+  "body_title_extra_exclusions": [
+    "提示性公告",
+    "提示公告",
+    "说明会",
+    "预约",
+    "延期",
+    "问询",
+    "监管",
+    "审核意见",
+    "独立意见",
+    "核查意见",
+    "工作函",
+    "关于",
+    "召开",
+    "披露日期",
+    "披露时间"
+  ],
+  "stats": {
+    "financial_with_disclosure": 118969,
+    "comparable_exact_body_title_present": 114381,
+    "same_earliest_exact_body": 104259,
+    "earlier_than_earliest_exact_body": 10120,
+    "earlier_with_other_period_body_evidence": 9490,
+    "conservative_cross_period_mismatch_evidence": 9313,
+    "same_period_summary_or_other_notice_on_stored_date": 177,
+    "later_than_earliest_exact_body": 2
+  },
+  "by_year": {
+    "2020": {
+      "comparable": 4159,
+      "earlier": 289,
+      "other_period_evidence": 148,
+      "same": 3870,
+      "conservative_mismatch": 31
+    },
+    "2021": {
+      "comparable": 17661,
+      "same": 15959,
+      "earlier": 1702,
+      "other_period_evidence": 1398,
+      "conservative_mismatch": 1346
+    },
+    "2022": {
+      "comparable": 19061,
+      "same": 17464,
+      "earlier": 1597,
+      "other_period_evidence": 1519,
+      "conservative_mismatch": 1511
+    },
+    "2023": {
+      "comparable": 20008,
+      "same": 18393,
+      "earlier": 1615,
+      "other_period_evidence": 1583,
+      "conservative_mismatch": 1583
+    },
+    "2024": {
+      "comparable": 20320,
+      "same": 18700,
+      "earlier": 1618,
+      "other_period_evidence": 1596,
+      "conservative_mismatch": 1596,
+      "later": 2
+    },
+    "2025": {
+      "comparable": 20643,
+      "same": 18905,
+      "earlier": 1738,
+      "other_period_evidence": 1715,
+      "conservative_mismatch": 1715
+    },
+    "2026": {
+      "comparable": 12529,
+      "same": 10968,
+      "earlier": 1561,
+      "other_period_evidence": 1531,
+      "conservative_mismatch": 1531
+    }
+  },
+  "conservative_by_quarter": {
+    "0331": 8841,
+    "1231": 143,
+    "0930": 28,
+    "0630": 301
+  },
+  "announcements_total": 129975,
+  "announcements_body_titles": 127830,
+  "extra_nonbody_excluded_count": 212,
+  "extra_nonbody_excluded_examples": [
+    {
+      "announcement_id": "1210364319",
+      "ts_code": "sz.002042",
+      "ann_date": "20210630",
+      "title": "关于2020年年度报告的更新公告",
+      "ann_type": "定期报告"
+    },
+    {
+      "announcement_id": "1213171431",
+      "ts_code": "bj.832145",
+      "ann_date": "20220427",
+      "title": "2021年年度报告及2022年第一季度报告披露的提示性公告",
+      "ann_type": "定期报告"
+    },
+    {
+      "announcement_id": "1214578530",
+      "ts_code": "sh.600965",
+      "ann_date": "20220910",
+      "title": "福成股份：关于更正《2021年年度报告》、《2022年第一季度报告》及《2022年半年度报告》的公告",
+      "ann_type": "定期报告"
+    },
+    {
+      "announcement_id": "1216256420",
+      "ts_code": "sh.600329",
+      "ann_date": "20230330",
+      "title": "达仁堂关于变更《2022年年度报告》披露日期的公告",
+      "ann_type": "定期报告"
+    },
+    {
+      "announcement_id": "1216442385",
+      "ts_code": "sh.605117",
+      "ann_date": "20230418",
+      "title": "监事会关于公司《2022年年度报告》的书面审核意见",
+      "ann_type": "定期报告"
+    },
+    {
+      "announcement_id": "1216528671",
+      "ts_code": "sz.300188",
+      "ann_date": "20230422",
+      "title": "2023年第一季度报告全文披露的提示性公告",
+      "ann_type": "定期报告"
+    },
+    {
+      "announcement_id": "1216549747",
+      "ts_code": "sh.600158",
+      "ann_date": "20230425",
+      "title": "中体产业独立董事关于公司《2022年年度报告》的独立意见",
+      "ann_type": "定期报告"
+    },
+    {
+      "announcement_id": "1216564018",
+      "ts_code": "sh.688333",
+      "ann_date": "20230425",
+      "title": "信永中和会计师事务所关于西安铂力特增材技术股份有限公司2022年年度报告的事后审核问询函回复的核查意见（豁免版）",
+      "ann_type": "定期报告"
+    },
+    {
+      "announcement_id": "1216564017",
+      "ts_code": "sh.688333",
+      "ann_date": "20230425",
+      "title": "中信建投证券股份有限公司关于西安铂力特增材技术股份有限公司2022年年度报告的事后审核问询函回复的核查意见（豁免版）",
+      "ann_type": "定期报告"
+    },
+    {
+      "announcement_id": "1216625985",
+      "ts_code": "sh.600868",
+      "ann_date": "20230427",
+      "title": "广东梅雁吉祥水电股份有限公司关于延期披露《2022年年度报告》及《2023年第一季度报告》的公告",
+      "ann_type": "定期报告"
+    }
+  ],
+  "calendar_stats": {
+    "comparable": 49842,
+    "same": 45452,
+    "stored_earlier": 4214,
+    "stored_later": 176
+  },
+  "examples": [
+    {
+      "financial_row": {
+        "ts_code": "sz.000012",
+        "stat_date": "20240331",
+        "disclosure_date": "20240426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219823600",
+          "ts_code": "sz.000012",
+          "ann_date": "20240426",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219854723",
+        "ts_code": "sz.000012",
+        "ann_date": "20240429",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000155",
+        "stat_date": "20250331",
+        "disclosure_date": "20250428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223329921",
+          "ts_code": "sz.000155",
+          "ann_date": "20250428",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223405995",
+        "ts_code": "sz.000155",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000158",
+        "stat_date": "20210331",
+        "disclosure_date": "20210428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209826586",
+          "ts_code": "sz.000158",
+          "ann_date": "20210428",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209863376",
+        "ts_code": "sz.000158",
+        "ann_date": "20210430",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000301",
+        "stat_date": "20240331",
+        "disclosure_date": "20240426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219829278",
+          "ts_code": "sz.000301",
+          "ann_date": "20240426",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219913085",
+        "ts_code": "sz.000301",
+        "ann_date": "20240430",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000498",
+        "stat_date": "20210331",
+        "disclosure_date": "20210427"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209815528",
+          "ts_code": "sz.000498",
+          "ann_date": "20210427",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209838068",
+        "ts_code": "sz.000498",
+        "ann_date": "20210428",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000507",
+        "stat_date": "20260331",
+        "disclosure_date": "20260429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225230335",
+          "ts_code": "sz.000507",
+          "ann_date": "20260429",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225261219",
+        "ts_code": "sz.000507",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000507",
+        "stat_date": "20250331",
+        "disclosure_date": "20250428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223314710",
+          "ts_code": "sz.000507",
+          "ann_date": "20250428",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223408187",
+        "ts_code": "sz.000507",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000096",
+        "stat_date": "20250331",
+        "disclosure_date": "20250429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223376370",
+          "ts_code": "sz.000096",
+          "ann_date": "20250429",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223409810",
+        "ts_code": "sz.000096",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000558",
+        "stat_date": "20250331",
+        "disclosure_date": "20250425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223276533",
+          "ts_code": "sz.000558",
+          "ann_date": "20250425",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223356612",
+        "ts_code": "sz.000558",
+        "ann_date": "20250429",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000561",
+        "stat_date": "20260331",
+        "disclosure_date": "20260429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225250693",
+          "ts_code": "sz.000561",
+          "ann_date": "20260429",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225260340",
+        "ts_code": "sz.000561",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000582",
+        "stat_date": "20250331",
+        "disclosure_date": "20250425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223269082",
+          "ts_code": "sz.000582",
+          "ann_date": "20250425",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223359003",
+        "ts_code": "sz.000582",
+        "ann_date": "20250429",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000589",
+        "stat_date": "20250331",
+        "disclosure_date": "20250426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223318753",
+          "ts_code": "sz.000589",
+          "ann_date": "20250426",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223372645",
+        "ts_code": "sz.000589",
+        "ann_date": "20250429",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000547",
+        "stat_date": "20260331",
+        "disclosure_date": "20260429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225247825",
+          "ts_code": "sz.000547",
+          "ann_date": "20260429",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225259666",
+        "ts_code": "sz.000547",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000628",
+        "stat_date": "20260331",
+        "disclosure_date": "20260428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225223136",
+          "ts_code": "sz.000628",
+          "ann_date": "20260428",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225257765",
+        "ts_code": "sz.000628",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000650",
+        "stat_date": "20250331",
+        "disclosure_date": "20250426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223313283",
+          "ts_code": "sz.000650",
+          "ann_date": "20250426",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223356785",
+        "ts_code": "sz.000650",
+        "ann_date": "20250429",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000626",
+        "stat_date": "20210331",
+        "disclosure_date": "20210424"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209787910",
+          "ts_code": "sz.000626",
+          "ann_date": "20210424",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209867100",
+        "ts_code": "sz.000626",
+        "ann_date": "20210430",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000665",
+        "stat_date": "20260331",
+        "disclosure_date": "20260424"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225170436",
+          "ts_code": "sz.000665",
+          "ann_date": "20260424",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225224273",
+        "ts_code": "sz.000665",
+        "ann_date": "20260429",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000667",
+        "stat_date": "20210331",
+        "disclosure_date": "20210427"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209813459",
+          "ts_code": "sz.000667",
+          "ann_date": "20210427",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209832168",
+        "ts_code": "sz.000667",
+        "ann_date": "20210428",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000682",
+        "stat_date": "20210331",
+        "disclosure_date": "20210423"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209773898",
+          "ts_code": "sz.000682",
+          "ann_date": "20210423",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209847362",
+        "ts_code": "sz.000682",
+        "ann_date": "20210429",
+        "title": "2021年第一季度报告正文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000685",
+        "stat_date": "20260331",
+        "disclosure_date": "20260425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225194087",
+          "ts_code": "sz.000685",
+          "ann_date": "20260425",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225254079",
+        "ts_code": "sz.000685",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000700",
+        "stat_date": "20250331",
+        "disclosure_date": "20250429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223369521",
+          "ts_code": "sz.000700",
+          "ann_date": "20250429",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223404794",
+        "ts_code": "sz.000700",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000707",
+        "stat_date": "20250331",
+        "disclosure_date": "20250429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223373790",
+          "ts_code": "sz.000707",
+          "ann_date": "20250429",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223409597",
+        "ts_code": "sz.000707",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000717",
+        "stat_date": "20230331",
+        "disclosure_date": "20230428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1216649294",
+          "ts_code": "sz.000717",
+          "ann_date": "20230428",
+          "title": "2022年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20221231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1216683346",
+        "ts_code": "sz.000717",
+        "ann_date": "20230429",
+        "title": "2023年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20230331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000717",
+        "stat_date": "20210331",
+        "disclosure_date": "20210428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209829623",
+          "ts_code": "sz.000717",
+          "ann_date": "20210428",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209847145",
+        "ts_code": "sz.000717",
+        "ann_date": "20210429",
+        "title": "2021年第一季度报告正文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000758",
+        "stat_date": "20240331",
+        "disclosure_date": "20240426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219841783",
+          "ts_code": "sz.000758",
+          "ann_date": "20240426",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219855873",
+        "ts_code": "sz.000758",
+        "ann_date": "20240427",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000758",
+        "stat_date": "20230331",
+        "disclosure_date": "20230428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1216661175",
+          "ts_code": "sz.000758",
+          "ann_date": "20230428",
+          "title": "2022年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20221231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1216688681",
+        "ts_code": "sz.000758",
+        "ann_date": "20230429",
+        "title": "2023年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20230331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000759",
+        "stat_date": "20250331",
+        "disclosure_date": "20250426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223327789",
+          "ts_code": "sz.000759",
+          "ann_date": "20250426",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223321710",
+        "ts_code": "sz.000759",
+        "ann_date": "20250428",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000766",
+        "stat_date": "20210331",
+        "disclosure_date": "20210427"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209807683",
+          "ts_code": "sz.000766",
+          "ann_date": "20210427",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209825393",
+        "ts_code": "sz.000766",
+        "ann_date": "20210428",
+        "title": "2021年第一季度报告正文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000710",
+        "stat_date": "20260331",
+        "disclosure_date": "20260429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225235977",
+          "ts_code": "sz.000710",
+          "ann_date": "20260429",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225255001",
+        "ts_code": "sz.000710",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000823",
+        "stat_date": "20210331",
+        "disclosure_date": "20210424"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209786919",
+          "ts_code": "sz.000823",
+          "ann_date": "20210424",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209863453",
+        "ts_code": "sz.000823",
+        "ann_date": "20210430",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000869",
+        "stat_date": "20210331",
+        "disclosure_date": "20210428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209825979",
+          "ts_code": "sz.000869",
+          "ann_date": "20210428",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209845961",
+        "ts_code": "sz.000869",
+        "ann_date": "20210429",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000961",
+        "stat_date": "20210331",
+        "disclosure_date": "20210427"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209813682",
+          "ts_code": "sz.000961",
+          "ann_date": "20210427",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209868220",
+        "ts_code": "sz.000961",
+        "ann_date": "20210430",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000977",
+        "stat_date": "20210331",
+        "disclosure_date": "20210424"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209792389",
+          "ts_code": "sz.000977",
+          "ann_date": "20210424",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209869794",
+        "ts_code": "sz.000977",
+        "ann_date": "20210430",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.001226",
+        "stat_date": "20260331",
+        "disclosure_date": "20260429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225226337",
+          "ts_code": "sz.001226",
+          "ann_date": "20260429",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225255384",
+        "ts_code": "sz.001226",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.001212",
+        "stat_date": "20260331",
+        "disclosure_date": "20260425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225177837",
+          "ts_code": "sz.001212",
+          "ann_date": "20260425",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225202409",
+        "ts_code": "sz.001212",
+        "ann_date": "20260428",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.001324",
+        "stat_date": "20260331",
+        "disclosure_date": "20260424"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225172819",
+          "ts_code": "sz.001324",
+          "ann_date": "20260424",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225258111",
+        "ts_code": "sz.001324",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002019",
+        "stat_date": "20250331",
+        "disclosure_date": "20250428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223311284",
+          "ts_code": "sz.002019",
+          "ann_date": "20250428",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223410215",
+        "ts_code": "sz.002019",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002011",
+        "stat_date": "20210331",
+        "disclosure_date": "20210423"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209774339",
+          "ts_code": "sz.002011",
+          "ann_date": "20210423",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209790997",
+        "ts_code": "sz.002011",
+        "ann_date": "20210426",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002021",
+        "stat_date": "20260331",
+        "disclosure_date": "20260429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225228161",
+          "ts_code": "sz.002021",
+          "ann_date": "20260429",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225254665",
+        "ts_code": "sz.002021",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002021",
+        "stat_date": "20250331",
+        "disclosure_date": "20250426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223304031",
+          "ts_code": "sz.002021",
+          "ann_date": "20250426",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223360676",
+        "ts_code": "sz.002021",
+        "ann_date": "20250429",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002021",
+        "stat_date": "20240331",
+        "disclosure_date": "20240427"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219871052",
+          "ts_code": "sz.002021",
+          "ann_date": "20240427",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219906940",
+        "ts_code": "sz.002021",
+        "ann_date": "20240430",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002047",
+        "stat_date": "20250331",
+        "disclosure_date": "20250425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223286814",
+          "ts_code": "sz.002047",
+          "ann_date": "20250425",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223409278",
+        "ts_code": "sz.002047",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002062",
+        "stat_date": "20210331",
+        "disclosure_date": "20210423"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209769034",
+          "ts_code": "sz.002062",
+          "ann_date": "20210423",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209825916",
+        "ts_code": "sz.002062",
+        "ann_date": "20210428",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002076",
+        "stat_date": "20250331",
+        "disclosure_date": "20250428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223329024",
+          "ts_code": "sz.002076",
+          "ann_date": "20250428",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223412521",
+        "ts_code": "sz.002076",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002091",
+        "stat_date": "20260331",
+        "disclosure_date": "20260425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225184382",
+          "ts_code": "sz.002091",
+          "ann_date": "20260425",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225254138",
+        "ts_code": "sz.002091",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002100",
+        "stat_date": "20240331",
+        "disclosure_date": "20240429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219863990",
+          "ts_code": "sz.002100",
+          "ann_date": "20240429",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219911580",
+        "ts_code": "sz.002100",
+        "ann_date": "20240430",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002105",
+        "stat_date": "20210331",
+        "disclosure_date": "20210424"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209797706",
+          "ts_code": "sz.002105",
+          "ann_date": "20210424",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209826925",
+        "ts_code": "sz.002105",
+        "ann_date": "20210428",
+        "title": "2021年第一季度报告正文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002110",
+        "stat_date": "20260331",
+        "disclosure_date": "20260425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225180796",
+          "ts_code": "sz.002110",
+          "ann_date": "20260425",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225224468",
+        "ts_code": "sz.002110",
+        "ann_date": "20260429",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002110",
+        "stat_date": "20250331",
+        "disclosure_date": "20250426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223309702",
+          "ts_code": "sz.002110",
+          "ann_date": "20250426",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223357101",
+        "ts_code": "sz.002110",
+        "ann_date": "20250429",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002112",
+        "stat_date": "20260331",
+        "disclosure_date": "20260425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225176994",
+          "ts_code": "sz.002112",
+          "ann_date": "20260425",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225200468",
+        "ts_code": "sz.002112",
+        "ann_date": "20260428",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002146",
+        "stat_date": "20210331",
+        "disclosure_date": "20210428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209833364",
+          "ts_code": "sz.002146",
+          "ann_date": "20210428",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209866520",
+        "ts_code": "sz.002146",
+        "ann_date": "20210430",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002184",
+        "stat_date": "20260331",
+        "disclosure_date": "20260428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225209767",
+          "ts_code": "sz.002184",
+          "ann_date": "20260428",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225255525",
+        "ts_code": "sz.002184",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002214",
+        "stat_date": "20240331",
+        "disclosure_date": "20240427"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219867904",
+          "ts_code": "sz.002214",
+          "ann_date": "20240427",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219907330",
+        "ts_code": "sz.002214",
+        "ann_date": "20240430",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002221",
+        "stat_date": "20230331",
+        "disclosure_date": "20230428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1216662257",
+          "ts_code": "sz.002221",
+          "ann_date": "20230428",
+          "title": "2022年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20221231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1216688094",
+        "ts_code": "sz.002221",
+        "ann_date": "20230429",
+        "title": "2023年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20230331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002235",
+        "stat_date": "20210331",
+        "disclosure_date": "20210427"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209813968",
+          "ts_code": "sz.002235",
+          "ann_date": "20210427",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209846948",
+        "ts_code": "sz.002235",
+        "ann_date": "20210429",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002263",
+        "stat_date": "20250331",
+        "disclosure_date": "20250426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223312016",
+          "ts_code": "sz.002263",
+          "ann_date": "20250426",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223405776",
+        "ts_code": "sz.002263",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002203",
+        "stat_date": "20260331",
+        "disclosure_date": "20260429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225249266",
+          "ts_code": "sz.002203",
+          "ann_date": "20260429",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225258854",
+        "ts_code": "sz.002203",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002324",
+        "stat_date": "20260331",
+        "disclosure_date": "20260424"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225163957",
+          "ts_code": "sz.002324",
+          "ann_date": "20260424",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225175014",
+        "ts_code": "sz.002324",
+        "ann_date": "20260425",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002339",
+        "stat_date": "20250331",
+        "disclosure_date": "20250425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223269308",
+          "ts_code": "sz.002339",
+          "ann_date": "20250425",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223363684",
+        "ts_code": "sz.002339",
+        "ann_date": "20250429",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002339",
+        "stat_date": "20240331",
+        "disclosure_date": "20240426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219821997",
+          "ts_code": "sz.002339",
+          "ann_date": "20240426",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219906942",
+        "ts_code": "sz.002339",
+        "ann_date": "20240430",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002354",
+        "stat_date": "20210331",
+        "disclosure_date": "20210429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209855103",
+          "ts_code": "sz.002354",
+          "ann_date": "20210429",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209865705",
+        "ts_code": "sz.002354",
+        "ann_date": "20210430",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002329",
+        "stat_date": "20260331",
+        "disclosure_date": "20260427"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225188272",
+          "ts_code": "sz.002329",
+          "ann_date": "20260427",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225254162",
+        "ts_code": "sz.002329",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002329",
+        "stat_date": "20240331",
+        "disclosure_date": "20240426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219842467",
+          "ts_code": "sz.002329",
+          "ann_date": "20240426",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219907896",
+        "ts_code": "sz.002329",
+        "ann_date": "20240430",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002398",
+        "stat_date": "20260331",
+        "disclosure_date": "20260428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225202764",
+          "ts_code": "sz.002398",
+          "ann_date": "20260428",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225224271",
+        "ts_code": "sz.002398",
+        "ann_date": "20260429",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002423",
+        "stat_date": "20250331",
+        "disclosure_date": "20250426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223308111",
+          "ts_code": "sz.002423",
+          "ann_date": "20250426",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223404777",
+        "ts_code": "sz.002423",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002423",
+        "stat_date": "20240331",
+        "disclosure_date": "20240426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219819064",
+          "ts_code": "sz.002423",
+          "ann_date": "20240426",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219903146",
+        "ts_code": "sz.002423",
+        "ann_date": "20240430",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002424",
+        "stat_date": "20250331",
+        "disclosure_date": "20250429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223391356",
+          "ts_code": "sz.002424",
+          "ann_date": "20250429",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223407553",
+        "ts_code": "sz.002424",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002497",
+        "stat_date": "20240331",
+        "disclosure_date": "20240426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219832431",
+          "ts_code": "sz.002497",
+          "ann_date": "20240426",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219913365",
+        "ts_code": "sz.002497",
+        "ann_date": "20240430",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002453",
+        "stat_date": "20260331",
+        "disclosure_date": "20260429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225240928",
+          "ts_code": "sz.002453",
+          "ann_date": "20260429",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225255638",
+        "ts_code": "sz.002453",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002453",
+        "stat_date": "20250331",
+        "disclosure_date": "20250429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223385449",
+          "ts_code": "sz.002453",
+          "ann_date": "20250429",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223406932",
+        "ts_code": "sz.002453",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002545",
+        "stat_date": "20260331",
+        "disclosure_date": "20260429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225233632",
+          "ts_code": "sz.002545",
+          "ann_date": "20260429",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225255193",
+        "ts_code": "sz.002545",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002547",
+        "stat_date": "20250331",
+        "disclosure_date": "20250425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223270465",
+          "ts_code": "sz.002547",
+          "ann_date": "20250425",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223412011",
+        "ts_code": "sz.002547",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002569",
+        "stat_date": "20250331",
+        "disclosure_date": "20250425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223283497",
+          "ts_code": "sz.002569",
+          "ann_date": "20250425",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223301129",
+        "ts_code": "sz.002569",
+        "ann_date": "20250428",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000017",
+        "stat_date": "20260331",
+        "disclosure_date": "20260421"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225132602",
+          "ts_code": "sz.000017",
+          "ann_date": "20260421",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225237649",
+        "ts_code": "sz.000017",
+        "ann_date": "20260429",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.000017",
+        "stat_date": "20250331",
+        "disclosure_date": "20250422"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223191295",
+          "ts_code": "sz.000017",
+          "ann_date": "20250422",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223361732",
+        "ts_code": "sz.000017",
+        "ann_date": "20250429",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002586",
+        "stat_date": "20250331",
+        "disclosure_date": "20250429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223362887",
+          "ts_code": "sz.002586",
+          "ann_date": "20250429",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223411161",
+        "ts_code": "sz.002586",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002579",
+        "stat_date": "20260331",
+        "disclosure_date": "20260424"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225167909",
+          "ts_code": "sz.002579",
+          "ann_date": "20260424",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225212232",
+        "ts_code": "sz.002579",
+        "ann_date": "20260428",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002605",
+        "stat_date": "20250331",
+        "disclosure_date": "20250425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223265315",
+          "ts_code": "sz.002605",
+          "ann_date": "20250425",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223405091",
+        "ts_code": "sz.002605",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002621",
+        "stat_date": "20210331",
+        "disclosure_date": "20210426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209797476",
+          "ts_code": "sz.002621",
+          "ann_date": "20210426",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209829537",
+        "ts_code": "sz.002621",
+        "ann_date": "20210428",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002641",
+        "stat_date": "20240331",
+        "disclosure_date": "20240426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219822476",
+          "ts_code": "sz.002641",
+          "ann_date": "20240426",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219903034",
+        "ts_code": "sz.002641",
+        "ann_date": "20240430",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002650",
+        "stat_date": "20240331",
+        "disclosure_date": "20240429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219872679",
+          "ts_code": "sz.002650",
+          "ann_date": "20240429",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219903751",
+        "ts_code": "sz.002650",
+        "ann_date": "20240430",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002656",
+        "stat_date": "20250331",
+        "disclosure_date": "20250428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223326997",
+          "ts_code": "sz.002656",
+          "ann_date": "20250428",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223410751",
+        "ts_code": "sz.002656",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002645",
+        "stat_date": "20250331",
+        "disclosure_date": "20250425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223269193",
+          "ts_code": "sz.002645",
+          "ann_date": "20250425",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223405118",
+        "ts_code": "sz.002645",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.603565",
+        "stat_date": "20210331",
+        "disclosure_date": "20210413"
+      },
+      "calendar_actual_date": "20210427",
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209678015",
+          "ts_code": "sh.603565",
+          "ann_date": "20210413",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209807239",
+        "ts_code": "sh.603565",
+        "ann_date": "20210427",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002682",
+        "stat_date": "20260331",
+        "disclosure_date": "20260424"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225165875",
+          "ts_code": "sz.002682",
+          "ann_date": "20260424",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225259394",
+        "ts_code": "sz.002682",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002723",
+        "stat_date": "20260331",
+        "disclosure_date": "20260425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1225194844",
+          "ts_code": "sz.002723",
+          "ann_date": "20260425",
+          "title": "2025年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20251231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1225257063",
+        "ts_code": "sz.002723",
+        "ann_date": "20260430",
+        "title": "2026年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20260331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002743",
+        "stat_date": "20250331",
+        "disclosure_date": "20250425"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223272998",
+          "ts_code": "sz.002743",
+          "ann_date": "20250425",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223366493",
+        "ts_code": "sz.002743",
+        "ann_date": "20250429",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002743",
+        "stat_date": "20210331",
+        "disclosure_date": "20210428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209832153",
+          "ts_code": "sz.002743",
+          "ann_date": "20210428",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209863804",
+        "ts_code": "sz.002743",
+        "ann_date": "20210430",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002751",
+        "stat_date": "20210331",
+        "disclosure_date": "20210423"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209775777",
+          "ts_code": "sz.002751",
+          "ann_date": "20210423",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209864121",
+        "ts_code": "sz.002751",
+        "ann_date": "20210430",
+        "title": "2021年第一季度报告全文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002758",
+        "stat_date": "20240331",
+        "disclosure_date": "20240426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219831255",
+          "ts_code": "sz.002758",
+          "ann_date": "20240426",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219858395",
+        "ts_code": "sz.002758",
+        "ann_date": "20240427",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002822",
+        "stat_date": "20210331",
+        "disclosure_date": "20210428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209836421",
+          "ts_code": "sz.002822",
+          "ann_date": "20210428",
+          "title": "2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209855698",
+        "ts_code": "sz.002822",
+        "ann_date": "20210429",
+        "title": "2021年第一季度报告正文",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002824",
+        "stat_date": "20240331",
+        "disclosure_date": "20240429"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219869223",
+          "ts_code": "sz.002824",
+          "ann_date": "20240429",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219912969",
+        "ts_code": "sz.002824",
+        "ann_date": "20240430",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002829",
+        "stat_date": "20250331",
+        "disclosure_date": "20250428"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223316273",
+          "ts_code": "sz.002829",
+          "ann_date": "20250428",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223410206",
+        "ts_code": "sz.002829",
+        "ann_date": "20250430",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.603610",
+        "stat_date": "20240331",
+        "disclosure_date": "20240419"
+      },
+      "calendar_actual_date": "20240427",
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219663731",
+          "ts_code": "sh.603610",
+          "ann_date": "20240419",
+          "title": "麒盛科技2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219853851",
+        "ts_code": "sh.603610",
+        "ann_date": "20240427",
+        "title": "麒盛科技2024年第一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.603610",
+        "stat_date": "20230331",
+        "disclosure_date": "20230422"
+      },
+      "calendar_actual_date": "20230429",
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1216519643",
+          "ts_code": "sh.603610",
+          "ann_date": "20230422",
+          "title": "麒盛科技2022年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20221231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1216683477",
+        "ts_code": "sh.603610",
+        "ann_date": "20230429",
+        "title": "麒盛科技2023年第一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20230331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.603610",
+        "stat_date": "20220331",
+        "disclosure_date": "20220418"
+      },
+      "calendar_actual_date": "20220430",
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1212951836",
+          "ts_code": "sh.603610",
+          "ann_date": "20220418",
+          "title": "麒盛科技2021年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20211231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1213249907",
+        "ts_code": "sh.603610",
+        "ann_date": "20220430",
+        "title": "麒盛科技2022年第一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20220331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.603602",
+        "stat_date": "20210331",
+        "disclosure_date": "20210402"
+      },
+      "calendar_actual_date": "20210429",
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209625927",
+          "ts_code": "sh.603602",
+          "ann_date": "20210402",
+          "title": "纵横通信2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209859551",
+        "ts_code": "sh.603602",
+        "ann_date": "20210429",
+        "title": "纵横通信2021年第一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002889",
+        "stat_date": "20250331",
+        "disclosure_date": "20250426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1223329113",
+          "ts_code": "sz.002889",
+          "ann_date": "20250426",
+          "title": "2024年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20241231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1223362953",
+        "ts_code": "sz.002889",
+        "ann_date": "20250429",
+        "title": "2025年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20250331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.603817",
+        "stat_date": "20210331",
+        "disclosure_date": "20210409"
+      },
+      "calendar_actual_date": "20210430",
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1209658461",
+          "ts_code": "sh.603817",
+          "ann_date": "20210409",
+          "title": "海峡环保2020年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1209877048",
+        "ts_code": "sh.603817",
+        "ann_date": "20210430",
+        "title": "海峡环保2021年第一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20210331",
+        "revision": false
+      }
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.300029",
+        "stat_date": "20240331",
+        "disclosure_date": "20240426"
+      },
+      "calendar_actual_date": null,
+      "other_period_bodies_on_stored_date": [
+        {
+          "announcement_id": "1219838962",
+          "ts_code": "sz.300029",
+          "ann_date": "20240426",
+          "title": "2023年年度报告",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20231231",
+          "revision": false
+        }
+      ],
+      "earliest_exact_body": {
+        "announcement_id": "1219853246",
+        "ts_code": "sz.300029",
+        "ann_date": "20240427",
+        "title": "2024年一季度报告",
+        "ann_type": "定期报告",
+        "parsed_stat_date": "20240331",
+        "revision": false
+      }
+    }
+  ],
+  "calendar_examples": [
+    {
+      "financial_row": {
+        "ts_code": "sh.603565",
+        "stat_date": "20210331",
+        "disclosure_date": "20210413"
+      },
+      "calendar_actual_date": "20210427"
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.603610",
+        "stat_date": "20240331",
+        "disclosure_date": "20240419"
+      },
+      "calendar_actual_date": "20240427"
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.603610",
+        "stat_date": "20230331",
+        "disclosure_date": "20230422"
+      },
+      "calendar_actual_date": "20230429"
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.603610",
+        "stat_date": "20220331",
+        "disclosure_date": "20220418"
+      },
+      "calendar_actual_date": "20220430"
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.603602",
+        "stat_date": "20210331",
+        "disclosure_date": "20210402"
+      },
+      "calendar_actual_date": "20210429"
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.603817",
+        "stat_date": "20210331",
+        "disclosure_date": "20210409"
+      },
+      "calendar_actual_date": "20210430"
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.605166",
+        "stat_date": "20210331",
+        "disclosure_date": "20210416"
+      },
+      "calendar_actual_date": "20210430"
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.605577",
+        "stat_date": "20260331",
+        "disclosure_date": "20260425"
+      },
+      "calendar_actual_date": "20260429"
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.688038",
+        "stat_date": "20220331",
+        "disclosure_date": "20220422"
+      },
+      "calendar_actual_date": "20220430"
+    },
+    {
+      "financial_row": {
+        "ts_code": "sh.688568",
+        "stat_date": "20220331",
+        "disclosure_date": "20220413"
+      },
+      "calendar_actual_date": "20220428"
+    }
+  ],
+  "same_period_broad_on_stored_date_examples": [
+    {
+      "financial_row": {
+        "ts_code": "sz.000692",
+        "stat_date": "20201231",
+        "disclosure_date": "20210429"
+      },
+      "same_period_notice": [
+        {
+          "announcement_id": "1209855749",
+          "ts_code": "sz.000692",
+          "ann_date": "20210429",
+          "title": "2020年年度报告（已取消）",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231"
+        }
+      ]
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002042",
+        "stat_date": "20201231",
+        "disclosure_date": "20210428"
+      },
+      "same_period_notice": [
+        {
+          "announcement_id": "1209838061",
+          "ts_code": "sz.002042",
+          "ann_date": "20210428",
+          "title": "2020年年度报告（已取消）",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231"
+        }
+      ]
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002052",
+        "stat_date": "20201231",
+        "disclosure_date": "20210430"
+      },
+      "same_period_notice": [
+        {
+          "announcement_id": "1209871898",
+          "ts_code": "sz.002052",
+          "ann_date": "20210430",
+          "title": "2020年年度报告（已取消）",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231"
+        }
+      ]
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002349",
+        "stat_date": "20210331",
+        "disclosure_date": "20210427"
+      },
+      "same_period_notice": [
+        {
+          "announcement_id": "1209813714",
+          "ts_code": "sz.002349",
+          "ann_date": "20210427",
+          "title": "2021年第一季度报告全文（已取消）",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20210331"
+        },
+        {
+          "announcement_id": "1209813713",
+          "ts_code": "sz.002349",
+          "ann_date": "20210427",
+          "title": "2021年第一季度报告正文（已取消）",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20210331"
+        }
+      ]
+    },
+    {
+      "financial_row": {
+        "ts_code": "sz.002510",
+        "stat_date": "20201231",
+        "disclosure_date": "20210428"
+      },
+      "same_period_notice": [
+        {
+          "announcement_id": "1209830866",
+          "ts_code": "sz.002510",
+          "ann_date": "20210428",
+          "title": "2020年年度报告（已取消）",
+          "ann_type": "定期报告",
+          "parsed_stat_date": "20201231"
+        }
+      ]
+    }
+  ],
+  "method_sql": {
+    "financial": "SELECT ts_code, stat_date, disclosure_date FROM base_financial_report WHERE disclosure_date IS NOT NULL",
+    "announcements": "SELECT announcement_id, ts_code, ann_date, title, ann_type FROM announcement_daily WHERE ann_type IN ('定期报告','业绩快报') ORDER BY ann_date",
+    "calendar": "SELECT ts_code, report_period, actual_disclosure_date FROM base_disclosure_calendar WHERE actual_disclosure_date IS NOT NULL"
+  }
+}

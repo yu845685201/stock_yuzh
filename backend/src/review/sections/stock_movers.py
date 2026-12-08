@@ -177,6 +177,38 @@ def _lhb_blocks(lhb: Dict[str, Any]) -> List[Dict[str, Any]]:
     return blocks
 
 
+def format_money_calib_note(calib_note: Any, count: Any = None,
+                            coverage: Any = None, level: str = 'stock') -> str:
+    """动态构造分笔资金流口径注记（个股大单榜与板块资金流向单一出处，T2 2026-12-02）。"""
+    calib = str(calib_note or '')
+    if level == 'stock':
+        if '全市场' in calib:
+            cov_bits = []
+            if count is not None:
+                cov_bits.append(f'覆盖 {count} 只')
+            if coverage is not None:
+                cov_bits.append(f'覆盖率 {coverage}%')
+            cov_txt = f"（{'，'.join(cov_bits)}）" if cov_bits else ''
+            return f'口径：全市场分笔分桶（单笔≥50 万，calib_note={calib}）{cov_txt}'
+        if calib:
+            return (f'口径：异动子集近似口径（涨停∪跌停∪|涨跌幅|≥7%∪成交额Top50，'
+                    f'单笔≥50 万分桶，calib_note={calib}），非全市场')
+        return ('口径：异动子集近似口径（涨停∪跌停∪|涨跌幅|≥7%∪成交额Top50，'
+                '单笔≥50 万分桶），非全市场')
+    # sector 级口径注记
+    if '全市场' in calib:
+        calib_txt = f'全市场分笔分桶（calib_note={calib}）'
+    elif calib:
+        calib_txt = (f'异动子集近似口径（calib_note={calib}），系统性偏向异动板块'
+                     '（涨停多的板块天然净额大）')
+    else:
+        calib_txt = ('异动子集近似口径，系统性偏向异动板块'
+                     '（涨停多的板块天然净额大；calib_note 不可得）')
+    return (f"口径：聚合自 money_flow_daily（{count if count is not None else 0} 只，"
+            f"覆盖率 {coverage if coverage is not None else '—'}%），{calib_txt}；"
+            '仅供观察不作排序结论；行业为 sw_2021 主 + sina_hy 回退等权归属')
+
+
 def _money_flow_blocks(money_flow: Dict[str, Any]) -> List[Dict[str, Any]]:
     """D3 分笔资金流：大单净流入/净流出 Top10"""
     if money_flow is None:
@@ -193,11 +225,15 @@ def _money_flow_blocks(money_flow: Dict[str, Any]) -> List[Dict[str, Any]]:
         rows.append([r['ts_code'], r.get('name') or '—', _wan(r['big_net']), _yi(r['total_amt'])])
     if rows:
         blocks.append({'type': 'table',
-                       'headers': ['代码', '名称', '大单净额(万)（前 10 净流入，后 10 净流出）', '成交额(万)'],
+                       'headers': ['代码', '名称', '大单净额(万)（前 10 净流入，后 10 净流出）', '成交额(亿)'],
                        'rows': rows})
     blocks.append({'type': 'note',
-                   'text': '口径：异动子集近似口径（涨停∪跌停∪|涨跌幅|≥7%∪成交额Top50，'
-                           '单笔≥50 万分桶），非全市场'})
+                   'text': format_money_calib_note(
+                       data.get('calib_note'),
+                       count=data.get('row_count'),
+                       coverage=data.get('coverage'),
+                       level='stock',
+                   )})
     return blocks
 
 
@@ -281,20 +317,11 @@ def _sector_money_blocks(sector_money: Dict[str, Any]) -> List[Dict[str, Any]]:
         blocks.append({'type': 'table',
                        'headers': ['方向', '行业', '大单净额(亿)', '净流入家数'],
                        'rows': rows})
-    coverage = d.get('coverage')
-    # P1-7（评价-4）：口径注记按当日行级 calib_note 动态生成，不再硬编码"异动子集"
-    calib = str(d.get('calib_note') or '')
-    if '全市场' in calib:
-        calib_txt = f'全市场分笔分桶（calib_note={calib}）'
-    elif calib:
-        calib_txt = f'异动子集近似口径（calib_note={calib}），系统性偏向异动板块' \
-                    '（涨停多的板块天然净额大）'
-    else:
-        calib_txt = '异动子集近似口径，系统性偏向异动板块' \
-                    '（涨停多的板块天然净额大；calib_note 不可得）'
     blocks.append({'type': 'note',
-                   'text': f"口径：聚合自 money_flow_daily（{d.get('subset_count', 0)} 只，"
-                           f"覆盖率 {coverage if coverage is not None else '—'}%），{calib_txt}；"
-                           '仅供观察不作排序结论；'
-                           '行业为 sw_2021 主 + sina_hy 回退等权归属'})
+                   'text': format_money_calib_note(
+                       d.get('calib_note'),
+                       count=d.get('subset_count', 0),
+                       coverage=d.get('coverage'),
+                       level='sector',
+                   )})
     return blocks

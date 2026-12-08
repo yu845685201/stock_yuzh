@@ -41,6 +41,10 @@ class ValuationCalcManager:
         review = self.config.get('review_sync', {}) or {}
         self.financial_report_mode = str(
             (review.get('financial_report') or {}).get('mode', 'legacy')).lower()
+        # V1.3 独立五表路由配置（非 legacy 时接管并停用旧 9 字段版本表重复影子计算）
+        ds_cfg = review.get('financial_dataset') or {}
+        self.financial_dataset_mode = str(ds_cfg.get('mode', 'legacy')).lower()
+        self.financial_dataset_cfg = ds_cfg
 
     def execute(self, trade_date: Optional[str] = None, dry_run: bool = False,
                 start_date: Optional[str] = None, end_date: Optional[str] = None) -> Dict[str, Any]:
@@ -74,7 +78,27 @@ class ValuationCalcManager:
                 stats['financial_source'] = 'base_financial_report'
             rows = self.compute(snapshot, reports,
                                 self.db.fetch_total_shares_asof(trade_date))
-            if mode == 'shadow':
+            ds_mode = getattr(self, 'financial_dataset_mode', 'legacy')
+            if ds_mode in ('shadow', 'canary', 'publish'):
+                # V1.3 五表不可变发布路由（支持 shadow 双算归因、canary 灰度与 publish 接管，
+                # 强制生成含行情/股本切片的自包含 input_manifest 并落库 financial_input_hash）
+                ds_rows, ds_meta = self._compute_via_financial_dataset(
+                    trade_date, snapshot, self.db.fetch_total_shares_asof(trade_date),
+                )
+                stats['financial_dataset'] = ds_meta
+                if ds_mode == 'publish':
+                    rows = ds_rows
+                    stats['financial_source'] = 'financial_statement_version'
+                elif ds_mode == 'canary':
+                    canary_set = set((self.financial_dataset_cfg or {}).get('canary_codes') or [])
+                    ds_by_code = {r['ts_code']: r for r in ds_rows}
+                    rows = [ds_by_code[r['ts_code']] if r['ts_code'] in canary_set and r['ts_code'] in ds_by_code else r
+                            for r in rows]
+                    stats['financial_source'] = 'financial_dataset_canary'
+                else:
+                    # shadow 双算差异归因（不要求向旧错看齐归零）
+                    stats['financial_dataset']['shadow_diff'] = self._compare_shadow_rows(rows, ds_rows)
+            elif mode == 'shadow':
                 # §7.3 批次 C 接线第三步：影子对比——版本表口径同步计算，逐股
                 # pe/pb 差异入 stats，正式行走 legacy（差异归零后才可切 publish）。
                 # 必须在 legacy rows 计算之后（对比基准是正式行）
@@ -189,10 +213,14 @@ class ValuationCalcManager:
         kline = pd.DataFrame(snapshot)
         if kline.empty:
             return []
-        for col in ('close', 'change_rate', 'total_share'):
+        for col in ('close', 'raw_close', 'change_rate', 'total_share'):
             if col not in kline.columns:
                 kline[col] = None
-        kline['close_f'] = pd.to_numeric(kline['close'], errors='coerce')
+        close_s = pd.to_numeric(kline['close'], errors='coerce')
+        raw_close_s = pd.to_numeric(kline['raw_close'], errors='coerce')
+        # 总市值价格口径：优先取当日真实不复权收盘价 raw_close（与 as-of 总股本口径一致，
+        # 消除历史除权日前复权价×真实股本导致的市值偏差）；老行缺 raw_close 时回退 close
+        kline['price_f'] = raw_close_s.where(raw_close_s.notna() & (raw_close_s > 0), close_s)
 
         # 总股本：当日快照优先，缺失回退最新披露
         def _share(row) -> Optional[float]:
@@ -211,7 +239,7 @@ class ValuationCalcManager:
         df = kline.merge(reports_df, on='ts_code', how='left') if not reports_df.empty \
             else kline.assign(ttm_profit=None, latest_net_assets=None, latest_stat_date=None)
 
-        total_mv = df['close_f'] * df['share']
+        total_mv = df['price_f'] * df['share']
         pe_ttm = _safe_div(total_mv, df['ttm_profit'])
         pb = _safe_div(total_mv, df['latest_net_assets'])
 
@@ -251,14 +279,188 @@ class ValuationCalcManager:
         """
         return _ttm_frame_impl(reports)
 
+    def _compute_via_financial_dataset(
+        self,
+        trade_date: str,
+        snapshot: List[Dict[str, Any]],
+        total_shares_map: Dict[str, float],
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        """V1.3 五表统一读取器计算路径：强制生成内嵌行情股本切片的自包含 input_manifest。"""
+        from pathlib import Path
+        from ..financial.repository import FinancialReadRepository
+
+        ds_cfg = getattr(self, 'financial_dataset_cfg', None) or {}
+        vis_mode = str(ds_cfg.get('default_visibility_mode', 'disclosure_version_asof'))
+        scope = str(ds_cfg.get('default_scope', 'consolidated'))
+        allow_approx = (
+            bool(ds_cfg.get('latest_allow_approx_ttm', True))
+            if vis_mode == 'latest'
+            else bool(ds_cfg.get('asof_allow_approx_ttm', False))
+        )
+        data_root = Path(
+            (self.config.get('storage') or {}).get('data_dir')
+            or Path(__file__).resolve().parents[3] / 'data'
+        )
+        market_slice: Dict[str, Dict[str, Any]] = {}
+        for s in snapshot:
+            ts = str(s['ts_code'])
+            px = s.get('raw_close') if s.get('raw_close') is not None else s.get('close')
+            sh = s.get('total_share') if s.get('total_share') is not None else total_shares_map.get(ts)
+            mv = (float(px) * float(sh)) if (px is not None and sh is not None and float(px) > 0 and float(sh) > 0) else None
+            market_slice[ts] = {
+                'trade_date': trade_date,
+                'close': str(px) if px is not None else None,
+                'total_share': str(sh) if sh is not None else None,
+                'total_mv': f'{mv:.4f}' if mv is not None else None,
+            }
+
+        repo = FinancialReadRepository(self.db, data_root=data_root)
+        bundle = repo.load_bundle(
+            cutoff_at=trade_date,
+            visibility_mode=vis_mode,
+            codes=list(market_slice.keys()),
+            scope=scope,
+            include_notes=('audit_restatement',),
+            allow_approx_ttm=allow_approx,
+            frozen_market_slice=market_slice,
+            persist_manifest=True,
+            compact_wide=True,
+        )
+        out_rows: List[Dict[str, Any]] = []
+        for ts, m in market_slice.items():
+            cap = bundle.compute_capabilities(ts)
+            caps = cap.get('capabilities') or {}
+            val_cap = caps.get('valuation_return') or {}
+            growth_cap = caps.get('growth') or {}
+            pe = _round_or_none(val_cap.get('pe_ttm'), 4)
+            pb = _round_or_none(val_cap.get('pb_common'), 4)
+            mv_f = _round_or_none(m.get('total_mv'), 4)
+            notes = []
+            if mv_f is None:
+                notes.append('总市值不可算')
+            if pe is None:
+                notes.append(f"PE:{val_cap.get('pe_ttm_status', 'UNAVAILABLE')}")
+            if pb is None:
+                notes.append(f"PB:{val_cap.get('pb_status', 'UNAVAILABLE')}")
+            out_rows.append({
+                'ts_code': ts,
+                'trade_date': trade_date,
+                'total_mv': mv_f,
+                'pe_ttm': pe,
+                'pb': pb,
+                'insufficient_note': ';'.join(notes)[:200] if notes else None,
+                'financial_input_hash': bundle.input_hash,
+                'pe_ttm_status': val_cap.get('pe_ttm_status'),
+                'pb_status': val_cap.get('pb_status'),
+                'visibility_mode': bundle.visibility_mode.value,
+                'ttm_drift_meta': growth_cap.get('ttm_drift_meta'),
+            })
+        meta = {
+            'input_hash': bundle.input_hash,
+            'visibility_mode': bundle.visibility_mode.value,
+            'allow_approx_ttm': bundle.allow_approx_ttm,
+            'stocks': len(out_rows),
+            'pe_ok': sum(1 for r in out_rows if r['pe_ttm'] is not None),
+            'pb_ok': sum(1 for r in out_rows if r['pb'] is not None),
+        }
+        return out_rows, meta
+
+    @staticmethod
+    def _compare_shadow_rows(
+        legacy_rows: List[Dict[str, Any]], new_rows: List[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """Shadow 双算精细差异归因（区分亏损股负PE清洗、扣除其他权益工具、旧缺口恢复、近似隔离与未解释差异）。"""
+        leg_map = {r['ts_code']: r for r in legacy_rows}
+        compared = pe_match = pb_match = 0
+        new_pe_recovered = pe_loss_cleaned = pe_approx_isolated = 0
+        new_pb_recovered = pb_other_equity_or_neg = 0
+        pe_diff = pb_diff = 0
+        sample_pe_diffs: List[Dict[str, Any]] = []
+        sample_pb_diffs: List[Dict[str, Any]] = []
+        for nr in new_rows:
+            lr = leg_map.get(nr['ts_code'])
+            if lr is None:
+                continue
+            compared += 1
+            l_pe, n_pe = lr.get('pe_ttm'), nr.get('pe_ttm')
+            l_pb, n_pb = lr.get('pb'), nr.get('pb')
+            if l_pe is None and n_pe is None:
+                pe_match += 1
+            elif l_pe is None and n_pe is not None:
+                new_pe_recovered += 1
+            elif l_pe is not None and l_pe <= 0 and n_pe is None and nr.get('pe_ttm_status') == 'LOSS_OR_ZERO_PROFIT':
+                # 旧口径对亏损股产出负 PE，V1.3 按金融标准留空并标 LOSS_OR_ZERO_PROFIT
+                pe_loss_cleaned += 1
+            elif l_pe is not None and n_pe is None and str(nr.get('pe_ttm_status') or '').startswith('BLOCKED_APPROX'):
+                pe_approx_isolated += 1
+            elif l_pe is not None and n_pe is not None and abs(n_pe - l_pe) <= max(0.05, abs(l_pe) * 5e-3):
+                pe_match += 1
+            else:
+                pe_diff += 1
+                if len(sample_pe_diffs) < 10:
+                    sample_pe_diffs.append({
+                        'ts_code': nr['ts_code'], 'legacy_pe': l_pe, 'new_pe': n_pe,
+                        'status': nr.get('pe_ttm_status'),
+                    })
+
+            if l_pb is None and n_pb is None:
+                pb_match += 1
+            elif l_pb is None and n_pb is not None:
+                new_pb_recovered += 1
+            elif l_pb is not None and n_pb is not None and abs(n_pb - l_pb) <= max(0.01, abs(l_pb) * 5e-3):
+                pb_match += 1
+            elif l_pb is not None and n_pb is not None and n_pb > l_pb:
+                # 扣除优先股/永续债导致普通股净资产变小、PB 合理升高
+                pb_other_equity_or_neg += 1
+            elif l_pb is not None and n_pb is None and nr.get('pb_status') == 'NEGATIVE_EQUITY':
+                pb_other_equity_or_neg += 1
+            else:
+                pb_diff += 1
+                if len(sample_pb_diffs) < 10:
+                    sample_pb_diffs.append({
+                        'ts_code': nr['ts_code'], 'legacy_pb': l_pb, 'new_pb': n_pb,
+                        'status': nr.get('pb_status'),
+                    })
+        return {
+            'compared': compared,
+            'pe_match': pe_match,
+            'pb_match': pb_match,
+            'new_pe_recovered': new_pe_recovered,
+            'pe_loss_cleaned': pe_loss_cleaned,
+            'pe_approx_isolated': pe_approx_isolated,
+            'new_pb_recovered': new_pb_recovered,
+            'pb_other_equity_or_neg_explained': pb_other_equity_or_neg,
+            'pe_diff': pe_diff,
+            'pb_diff': pb_diff,
+            'sample_pe_diffs': sample_pe_diffs,
+            'sample_pb_diffs': sample_pb_diffs,
+        }
+
     def _write_report(self, result: Dict[str, Any]) -> Optional[str]:
         stats = result['stats']
         lines = [
-            f"- 数据日期：{stats['trade_date']}；口径：总市值=收盘×总股本；"
+            f"- 数据日期：{stats['trade_date']}；口径：总市值=COALESCE(raw_close, close)×总股本；"
             f"PE(TTM)=市值÷近四季归母净利；PB(LF)=市值÷最新净资产",
             f"- 全市场 {stats['stocks']} 只：市值可算 {stats['mv_ok']}，PE 可算 {stats['pe_ok']}，"
             f"PB 可算 {stats['pb_ok']}，输入不足 {stats['insufficient']}（字段留空+note，不硬造）",
         ]
+        fds = stats.get('financial_dataset')
+        if fds:
+            ds_mode = getattr(self, 'financial_dataset_mode', 'legacy')
+            ih = str(fds.get('input_hash') or '')[:16]
+            lines.append(
+                f"- V1.3 五表路由（mode={ds_mode}, visibility={fds.get('visibility_mode')}, "
+                f"input_hash={ih}）：新路径 PE 可算 {fds.get('pe_ok')}，PB 可算 {fds.get('pb_ok')}"
+            )
+            sd = fds.get('shadow_diff')
+            if sd:
+                lines.append(
+                    f"- Shadow 双算归因（对比 {sd.get('compared')} 只）："
+                    f"PE 吻合 {sd.get('pe_match')} / 新恢复 {sd.get('new_pe_recovered')} / "
+                    f"负PE清洗 {sd.get('pe_loss_cleaned')} / 近似隔离 {sd.get('pe_approx_isolated')} / 其余差异 {sd.get('pe_diff')}；"
+                    f"PB 吻合 {sd.get('pb_match')} / 新恢复 {sd.get('new_pb_recovered')} / "
+                    f"优先股及负权益解释 {sd.get('pb_other_equity_or_neg_explained')} / 其余差异 {sd.get('pb_diff')}"
+                )
         status = '成功' if result['success'] else '失败'
         return write_review_report('个股PE/PB自算报告', 'stock_valuation_calc_report',
                                    status, lines, result.get('duration'))

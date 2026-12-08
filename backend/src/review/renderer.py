@@ -75,6 +75,7 @@ code { background: #f6f8fa; padding: 1px 5px; border-radius: 4px; }
 #: 内容首尾须非空白（CommonMark flanking 规则）——否则同一行内两个孤立
 #: `**` 会跨文本误配对（"2 ** 3 = 8 与 ** 前缀"被误转 strong）
 _MD_BOLD = re.compile(r'\*\*(\S(?:.*?\S)?)\*\*')
+_MD_CODE = re.compile(r'`([^`\n]+)`')
 
 
 def md_bold(text: str) -> str:
@@ -84,6 +85,21 @@ def md_bold(text: str) -> str:
     `_inline` 各自先 escape 再调本函数，顺序与 digest 既有行为一致）。
     """
     return _MD_BOLD.sub(r'<strong>\1</strong>', text)
+
+
+def md_inline(escaped_text: str) -> str:
+    """已 HTML 转义文本 → 支持 `` `code` `` 与 `**bold**`（T4 2026-12-02）。
+
+    代码段优先保护：反引号内部的 `*` 不触发粗体配对，避免代码/公式符号误转义。
+    """
+    parts: List[str] = []
+    last = 0
+    for m in _MD_CODE.finditer(escaped_text):
+        parts.append(md_bold(escaped_text[last:m.start()]))
+        parts.append(f'<code>{m.group(1)}</code>')
+        last = m.end()
+    parts.append(md_bold(escaped_text[last:]))
+    return ''.join(parts)
 
 
 def blocks_to_html(title: str, blocks: List[Dict[str, Any]]) -> str:

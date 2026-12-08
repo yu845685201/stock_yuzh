@@ -129,6 +129,7 @@ class SinaSource(HttpCollectorBase):
             else:
                 row['close'] = parsed.get('close')
                 row['change_pct'] = parsed.get('change_pct')
+                row['quote_date'] = parsed.get('date')
             rows.append(row)
         return rows
 
@@ -174,21 +175,24 @@ class SinaSource(HttpCollectorBase):
                 }
             elif code.startswith('rt_hk'):
                 # 港股指数（rt_hkHSI 等）：[1]中文名 [2]今开 [3]昨收 [4]最高 [5]最低
-                # [6]最新/收盘 [8]涨跌幅% [17]日期——close 取 [6]，勿取 [2]（今开，
-                # 前车之鉴：09-27~10-04 库内恒生"收盘"一直是开盘价）
+                # [6]最新/收盘 [8]涨跌幅% [17]日期（YYYY/MM/DD）——T-08 显式提取报价日期
+                hk_date = _normalize_quote_date(fields[17]) if len(fields) > 17 else None
                 result[code] = {
                     'family': 'index',
                     'close': _to_float(fields[6]) if len(fields) > 6 else None,
                     'change_pct': _to_float(fields[8]) if len(fields) > 8 else None,
+                    'date': hk_date,
                     'name': fields[1] if len(fields) > 1 else (fields[0] if fields else None),
                 }
             elif code.startswith('gb_'):
                 # 美股个股/指数（gb_，O4 2026-10-04 实测）：[0]名称 [1]最新价 [2]涨跌幅%
-                # [3]报价时间（北京时间）[26]昨收；替代冻结的 int_* 三大美指
+                # [3]报价时间（北京时间，T-08 转为美东交易日）[26]昨收
+                us_date = _parse_gb_us_trade_date(fields[3]) if len(fields) > 3 else None
                 result[code] = {
                     'family': 'index',
                     'close': _to_float(fields[1]) if len(fields) > 1 else None,
                     'change_pct': _to_float(fields[2]) if len(fields) > 2 else None,
+                    'date': us_date,
                     'name': fields[0] if fields else None,
                 }
             else:
@@ -213,3 +217,35 @@ def _to_float(value: Optional[str]) -> Optional[float]:
         return f
     except (TypeError, ValueError):
         return None
+
+
+def _normalize_quote_date(value: Optional[str]) -> Optional[str]:
+    """将 'YYYY/MM/DD' / 'YYYY-MM-DD' / 'YYYYMMDD' 归一为 'YYYY-MM-DD'；非法返回 None。"""
+    if not value:
+        return None
+    s = str(value).strip().replace('/', '-')
+    m = re.match(r'^(\d{4})-(\d{1,2})-(\d{1,2})', s)
+    if m:
+        return f'{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}'
+    if len(s) == 8 and s.isdigit():
+        return f'{s[:4]}-{s[4:6]}-{s[6:8]}'
+    return None
+
+
+def _parse_gb_us_trade_date(bj_ts: Optional[str]) -> Optional[str]:
+    """新浪 gb_* 字段[3]（北京时间 'YYYY-MM-DD HH:MM:SS'）转美东交易日 'YYYY-MM-DD'。"""
+    if not bj_ts:
+        return None
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+    s = str(bj_ts).strip()
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y/%m/%d %H:%M:%S', '%Y-%m-%d'):
+        try:
+            dt_naive = _dt.strptime(s[:len(fmt) + 2].strip(), fmt)
+            if fmt == '%Y-%m-%d':
+                return dt_naive.strftime('%Y-%m-%d')
+            dt_bj = dt_naive.replace(tzinfo=ZoneInfo('Asia/Shanghai'))
+            return dt_bj.astimezone(ZoneInfo('America/New_York')).strftime('%Y-%m-%d')
+        except ValueError:
+            continue
+    return _normalize_quote_date(s[:10])

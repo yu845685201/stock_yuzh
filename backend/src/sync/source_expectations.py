@@ -75,9 +75,9 @@ DATASET_REGISTRY: Dict[str, DatasetSpec] = {
     'money_flow': DatasetSpec('money_flow', 'tdx-api', 'CN', ['sse', 'szse', 'bse'], 15,
                               depends_on=('kline',), notes='分笔资金流+封板统计'),
     'sentiment_metrics': DatasetSpec('sentiment_metrics', 'ths', 'CN', [], 30,
-                                     depends_on=('kline', 'ths_finance')),
+                                     depends_on=('kline', 'ths_finance', 'gpcw_finance')),
     'valuation_calc': DatasetSpec('valuation_calc', 'self-calc', 'CN', [], 20,
-                                  depends_on=('kline', 'ths_finance')),
+                                  depends_on=('kline', 'ths_finance', 'gpcw_finance')),
     'lhb': DatasetSpec('lhb', 'sse+szse', 'CN', ['sse', 'szse'], 150,
                        notes='龙虎榜沪深分别发布（沪市约 18:00 后，深市约 17:10）'),
     'margin': DatasetSpec('margin', 'sse+szse', 'CN', ['sse', 'szse'], 60,
@@ -100,6 +100,9 @@ DATASET_REGISTRY: Dict[str, DatasetSpec] = {
                          notes='按指标发布频率判断应到（D04 扩展）'),
     'ths_finance': DatasetSpec('ths_finance', 'ths', 'CN', [], 0,
                                depends_on=('announcement', 'disclosure')),
+    'gpcw_finance': DatasetSpec('gpcw_finance', 'tdx_gpcw', 'CN', [], 0,
+                                depends_on=('announcement', 'disclosure'),
+                                notes='通达信季度财务包日增 + V1.3五表最新期同步 + 公告披露清洗'),
     'industry': DatasetSpec('industry', 'ths', 'CN', [], 0),
     'concept': DatasetSpec('concept', 'ths', 'CN', [], 0),
     'unlock': DatasetSpec('unlock', 'eastmoney', 'CN', [], 0),
@@ -145,6 +148,82 @@ def _prev_trade_date(db: Any, target_date_iso: str) -> Optional[str]:
     except Exception as e:
         logger.warning(f'交易日历查询失败（按待核处理）: {e}')
         return None
+
+
+def _next_trade_date(db: Any, target_date_iso: str) -> Optional[str]:
+    """A股日历中严格晚于给定日的最近交易日"""
+    if db is None:
+        return None
+    try:
+        rows = db.execute_query(
+            "SELECT calendar_date FROM base_trade_calendar "
+            "WHERE calendar_date > %s AND is_trading_day = 1 "
+            "ORDER BY calendar_date ASC LIMIT 1", (target_date_iso,))
+        if not rows:
+            return None
+        d = rows[0]['calendar_date']
+        return (d.strftime('%Y-%m-%d') if hasattr(d, 'strftime') else str(d))
+    except Exception as e:
+        logger.warning(f'下一交易日查询失败（按自然日回退）: {e}')
+        return None
+
+
+def expected_margin_exchange_due_at(
+    exchange: str,
+    business_date: str,
+    db: Any = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> Optional[datetime]:
+    """T-01：两融分交易所预计发布时刻（UTC datetime）。
+
+    - 上交所（sse）：业务日次一自然日 09:00 Asia/Shanghai（周末可查周五两融）；
+    - 深交所（szse）：业务日下一交易日 09:00 Asia/Shanghai（周五两融下周一早间发布）。
+    """
+    ymd = normalize_ymd(business_date)
+    if len(ymd) != 8 or not ymd.isdigit():
+        return None
+    try:
+        biz_d = datetime.strptime(ymd, '%Y%m%d').date()
+    except ValueError:
+        return None
+    sla_cfg = ((config or {}).get('review_sync') or {}).get('margin_sla') or {}
+    ex = str(exchange or '').lower()
+    if ex == 'sse':
+        hour = int(sla_cfg.get('sse_next_calendar_day_hour', 9))
+        due_day = biz_d + timedelta(days=1)
+    elif ex == 'szse':
+        hour = int(sla_cfg.get('szse_next_trade_day_hour', 9))
+        nxt_iso = _next_trade_date(db, biz_d.isoformat())
+        if nxt_iso:
+            try:
+                due_day = datetime.strptime(nxt_iso[:10], '%Y-%m-%d').date()
+            except ValueError:
+                due_day = biz_d + timedelta(days=1)
+        else:
+            # 无日历兜底：周五 → 下周一，其余 → 次日
+            due_day = biz_d + timedelta(days=3 if biz_d.weekday() == 4 else 1)
+    else:
+        hour = 9
+        due_day = biz_d + timedelta(days=1)
+    local_due = datetime.combine(due_day, time(hour, 0), tzinfo=_TZ_SH)
+    return local_due.astimezone(timezone.utc)
+
+
+def should_include_margin_target_day(
+    target_date: str,
+    cutoff_at: Optional[datetime] = None,
+    db: Any = None,
+    config: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """T-01：追赶/跨日场景判断两融是否已到 target_date 当日（至少上交所已发布）。"""
+    sla_cfg = ((config or {}).get('review_sync') or {}).get('margin_sla') or {}
+    if not bool(sla_cfg.get('auto_include_target_day_on_catchup', True)):
+        return False
+    now_utc = cutoff_at or datetime.now(timezone.utc)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+    sse_due = expected_margin_exchange_due_at('sse', target_date, db=db, config=config)
+    return bool(sse_due is not None and now_utc >= sse_due)
 
 
 def expected_partition(ctx: RunContext, dataset: str, db: Any = None,

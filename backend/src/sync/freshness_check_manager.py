@@ -32,7 +32,9 @@ logger = logging.getLogger(__name__)
 # lag 计算：基准日（最近已收盘交易日）- 表内 MAX(date_column)，单位自然日
 DEFAULT_RULES: List[Dict[str, Any]] = [
     {'table': 'his_kline_day', 'date_column': 'trade_date', 'freq': 'daily', 'max_lag_days': 3, 'label': '全市场日K'},
-    {'table': 'trade_index_info', 'date_column': 'trade_date', 'freq': 'daily', 'max_lag_days': 3, 'label': '指数日K'},
+    # 排除 99xxxx 本地自算衍生指数，防止衍生行掩盖官方指数（如 000001）断更
+    {'table': 'trade_index_info', 'date_column': 'trade_date', 'freq': 'daily', 'max_lag_days': 3,
+     'label': '指数日K', 'where_clause': "LEFT(COALESCE(index_code, ''), 2) <> '99'"},
     {'table': 'money_flow_daily', 'date_column': 'trade_date', 'freq': 'daily', 'max_lag_days': 3, 'label': '分笔资金流'},
     {'table': 'lhb_stock_daily', 'date_column': 'trade_date', 'freq': 'daily', 'max_lag_days': 3, 'label': '龙虎榜'},
     {'table': 'margin_trade_daily', 'date_column': 'trade_date', 'freq': 'daily', 'max_lag_days': 3, 'label': '两融'},
@@ -118,8 +120,12 @@ class FreshnessCheckManager:
                 red.append(entry)
                 rows.append(entry)
                 continue
+            where_clause = rule.get('where_clause')
             try:
-                r = db.execute_query(f'SELECT MAX({col}) AS mx FROM {table}')
+                sql = f'SELECT MAX({col}) AS mx FROM {table}'
+                if where_clause:
+                    sql += f' WHERE {where_clause}'
+                r = db.execute_query(sql)
                 mx_raw = r[0]['mx'] if r else None
             except Exception as e:
                 entry['status'] = '错误'
@@ -148,6 +154,9 @@ class FreshnessCheckManager:
                 else:
                     entry['status'] = '绿灯'
             rows.append(entry)
+
+        # 专项：T-07 细粒度新鲜度巡检（按交易所 / 按指标 / 按注册代码组穿透单表 MAX 掩盖）
+        self._append_granular_checks(db, base_date, rows, red, yellow)
 
         # 专项：交易日历覆盖度（F7 跨年保障）
         cal_entry = {'table': 'base_trade_calendar', 'label': '交易日历覆盖',
@@ -226,6 +235,188 @@ class FreshnessCheckManager:
             'report_path': report_path,
             'duration': round((datetime.now() - started).total_seconds(), 1),
         }
+
+    def _append_granular_checks(self, db: Any, base_date: date,
+                                rows: List[Dict[str, Any]],
+                                red: List[Dict[str, Any]],
+                                yellow: List[Dict[str, Any]]) -> None:
+        """T-07 细粒度新鲜度巡检：穿透单表 MAX(trade_date) 的四个高频盲区。
+
+        1. ``margin_trade_daily``：分沪(sh.%)/深(sz.%)，并结合 ``expected_margin_exchange_due_at``
+           识别周末/盘后未到期（NOT_DUE 不亮红）；
+        2. ``etf_scale_daily``：分 sse/szse 交易所，避免上交所新日掩盖深交所断连旧日；
+        3. ``macro_indicator_daily``：分指标按频度校验（SHIBOR 日频 ≤5d，月频 ≤50d），
+           另增未接入的 ``chinabond_yield_curve`` 豁免行；
+        4. ``overseas_kline_day``：按配置注册的指数/港股池检查最小最新日与滞后清单。
+        """
+        from datetime import timezone as _tz
+        from .source_expectations import expected_margin_exchange_due_at
+        from .review_common import prev_trade_date
+
+        base_ymd = base_date.strftime('%Y%m%d')
+        now_utc = datetime.now(_tz.utc)
+        cfg = self.config_manager.load_config() if hasattr(self.config_manager, 'load_config') else {}
+        prev_ymd = prev_trade_date(db, base_ymd) or base_ymd
+        prev_dt = _to_date(prev_ymd) or base_date
+
+        # 1) 两融分所检查
+        try:
+            mr = db.execute_query(
+                "SELECT "
+                "MAX(CASE WHEN ts_code LIKE 'sh.%%' THEN trade_date END) AS sse_mx, "
+                "MAX(CASE WHEN ts_code LIKE 'sz.%%' THEN trade_date END) AS szse_mx "
+                "FROM margin_trade_daily"
+            )
+            if mr:
+                for ex, col_k, cn in (('sse', 'sse_mx', '两融(沪市)'), ('szse', 'szse_mx', '两融(深市)')):
+                    mx = _to_date(mr[0].get(col_k))
+                    due_at = expected_margin_exchange_due_at(
+                        ex, base_ymd, db=db, config=cfg)
+                    # 未到本所 base_date 发布窗口 → 期望日退回上一交易日 prev_dt
+                    eff_base = base_date if (due_at is None or now_utc >= due_at) else prev_dt
+                    not_due_note = (
+                        f'{base_ymd}未到发布窗口({due_at.strftime("%m-%d %H:%M")})，按 {eff_base.strftime("%Y%m%d")} 验收'
+                        if (due_at is not None and now_utc < due_at) else ''
+                    )
+                    entry = {
+                        'table': f'margin_trade_daily[{ex}]', 'label': cn,
+                        'date_column': 'trade_date',
+                        'max_date': mx.strftime('%Y%m%d') if mx else None,
+                        'lag_days': (eff_base - mx).days if mx else None,
+                        'status': '绿灯', 'exempt': False, 'max_lag_days': 3,
+                    }
+                    if not_due_note:
+                        entry['detail'] = not_due_note
+                    if mx is None:
+                        entry['status'] = '红灯'
+                        entry['detail'] = '无数据'
+                        red.append(entry)
+                    elif (eff_base - mx).days > 3:
+                        entry['status'] = '红灯'
+                        red.append(entry)
+                    elif (eff_base - mx).days > 0:
+                        entry['status'] = '黄灯'
+                        yellow.append(entry)
+                    rows.append(entry)
+        except Exception as e:
+            self.logger.debug(f'两融分所巡检跳过: {e}')
+
+        # 2) ETF 份额分所检查
+        try:
+            er = db.execute_query(
+                "SELECT LOWER(exchange) AS ex, MAX(trade_date) AS mx "
+                "FROM etf_scale_daily GROUP BY LOWER(exchange)"
+            )
+            by_ex = {str(r['ex']): _to_date(r['mx']) for r in (er or []) if r.get('ex')}
+            if by_ex:
+                for ex, cn in (('sse', 'ETF份额(沪市)'), ('szse', 'ETF份额(深市)')):
+                    mx = by_ex.get(ex)
+                    lag = (base_date - mx).days if mx else None
+                    entry = {
+                        'table': f'etf_scale_daily[{ex}]', 'label': cn,
+                        'date_column': 'trade_date',
+                        'max_date': mx.strftime('%Y%m%d') if mx else None,
+                        'lag_days': lag, 'status': '绿灯', 'exempt': False, 'max_lag_days': 3,
+                    }
+                    if mx is None or (lag is not None and lag > 3):
+                        entry['status'] = '红灯'
+                        red.append(entry)
+                    elif lag is not None and lag > 0:
+                        entry['status'] = '黄灯'
+                        yellow.append(entry)
+                    rows.append(entry)
+        except Exception as e:
+            self.logger.debug(f'ETF 分所巡检跳过: {e}')
+
+        # 3) 宏观逐指标按频度校验 + 中债曲线豁免行
+        try:
+            mcr = db.execute_query(
+                "SELECT indicator_code, MAX(trade_date) AS mx "
+                "FROM macro_indicator_daily GROUP BY indicator_code"
+            )
+            if mcr:
+                daily_codes = {'SHIBOR_ON', 'SHIBOR_1W', 'SHIBOR_2W', 'SHIBOR_1M',
+                               'SHIBOR_3M', 'SHIBOR_6M', 'SHIBOR_9M', 'SHIBOR_1Y'}
+                stale_items = []
+                min_dt = None
+                for r in mcr:
+                    code = str(r['indicator_code'])
+                    mx = _to_date(r['mx'])
+                    if mx is None:
+                        stale_items.append(f'{code}(空)')
+                        continue
+                    if min_dt is None or mx < min_dt:
+                        min_dt = mx
+                    lim = 5 if code in daily_codes else 50
+                    if (base_date - mx).days > lim:
+                        stale_items.append(f'{code}({mx.strftime("%Y%m%d")})')
+                entry = {
+                    'table': 'macro_indicator_daily[per_indicator]',
+                    'label': '宏观逐指标新鲜度',
+                    'date_column': 'trade_date',
+                    'max_date': min_dt.strftime('%Y%m%d') if min_dt else None,
+                    'lag_days': (base_date - min_dt).days if min_dt else None,
+                    'status': '红灯' if stale_items else '绿灯',
+                    'exempt': False, 'max_lag_days': 50,
+                }
+                if stale_items:
+                    entry['detail'] = f'滞后 {len(stale_items)} 项: ' + ', '.join(stale_items[:6])
+                    red.append(entry)
+                rows.append(entry)
+        except Exception as e:
+            self.logger.debug(f'宏观逐指标巡检跳过: {e}')
+
+        # 中债国债收益率曲线（未接入明确豁免）
+        rows.append({
+            'table': 'chinabond_yield_curve', 'label': '中债国债收益率曲线',
+            'date_column': 'trade_date', 'max_date': None, 'lag_days': None,
+            'status': '豁免', 'exempt': True, 'max_lag_days': 3,
+            'detail': '站点反爬未接入，豁免留痕',
+        })
+
+        # 4) 外围日K按注册标的组检查最小最新日（避免恒指/美指新日掩盖滞后港股）
+        try:
+            review_cfg = (cfg.get('review_sync') or {}) if isinstance(cfg, dict) else {}
+            reg_codes = [
+                e.get('code') for e in (
+                    list(review_cfg.get('overseas_kline_indices') or [])
+                    + list(review_cfg.get('overseas_kline_stocks') or [])
+                )
+                if isinstance(e, dict) and e.get('code')
+            ]
+            if reg_codes:
+                okr = db.execute_query(
+                    "SELECT market_code, MAX(trade_date) AS mx "
+                    "FROM overseas_kline_day WHERE market_code = ANY(%s) GROUP BY market_code",
+                    (reg_codes,),
+                )
+                by_code = {str(r['market_code']): _to_date(r['mx']) for r in (okr or [])}
+                lag_codes = []
+                min_dt = None
+                for c in reg_codes:
+                    mx = by_code.get(c)
+                    if mx is None:
+                        lag_codes.append(f'{c}(缺)')
+                        continue
+                    if min_dt is None or mx < min_dt:
+                        min_dt = mx
+                    if (base_date - mx).days > 5:
+                        lag_codes.append(f'{c}({mx.strftime("%Y%m%d")})')
+                entry = {
+                    'table': 'overseas_kline_day[registered]',
+                    'label': '外围日K(全注册标的最小日)',
+                    'date_column': 'trade_date',
+                    'max_date': min_dt.strftime('%Y%m%d') if min_dt else None,
+                    'lag_days': (base_date - min_dt).days if min_dt else None,
+                    'status': '红灯' if lag_codes else '绿灯',
+                    'exempt': False, 'max_lag_days': 5,
+                }
+                if lag_codes:
+                    entry['detail'] = f'滞后 {len(lag_codes)}/{len(reg_codes)} 标的: ' + ', '.join(lag_codes[:6])
+                    red.append(entry)
+                rows.append(entry)
+        except Exception as e:
+            self.logger.debug(f'外围日K按组巡检跳过: {e}')
 
     def _render(self, base_str: str, rows: List[Dict[str, Any]],
                 red: List[Dict], yellow: List[Dict]) -> List[str]:

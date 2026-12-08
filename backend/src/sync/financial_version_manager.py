@@ -68,22 +68,23 @@ class FinancialVersionManager:
               AND ann_date >= TO_CHAR(NOW() - (%s || ' days')::interval, 'YYYYMMDD')
             ORDER BY ann_date
         """, (str(days_back),))
+        from ..financial.document_classifier import DocRole, classify_announcement_title
+
         stats['scanned'] = len(ann_rows)
+        observed_now = _now_tz()
         for a in ann_rows:
             title = str(a['title'] or '')
-            if any(k in title for k in ('摘要', '英文版', '说明会', '预约', '取消',
-                                        '提示性公告')):
+            cls = classify_announcement_title(title, ann_type=a.get('ann_type'))
+            if cls.role not in (DocRole.FULL_REPORT, DocRole.EXPRESS):
                 stats['skipped_non_report'] += 1
                 continue
-            parsed = CninfoSource.parse_report_title(title)
-            if parsed is None:
+            if not cls.period_end:
                 stats['skipped_unparsed'] += 1
                 continue
-            year, nn, is_revision = parsed
-            stat_date = f'{year}{_NN_MD[nn]}'
-            kind = 'revised' if is_revision else 'formal'
-            if a['ann_type'] == '业绩快报':
-                kind = 'express'
+            stat_date = cls.period_end
+            kind = 'express' if cls.role == DocRole.EXPRESS else (
+                'revised' if cls.is_revision else 'formal'
+            )
             rows.append({
                 'version_id': str(uuid.uuid4()),
                 'ts_code': a['ts_code'],
@@ -94,7 +95,8 @@ class FinancialVersionManager:
                 'source_version': str(a['announcement_id']),
                 'published_at': _date_to_tz(a['ann_date']),
                 'published_precision': 'date',
-                'first_observed_at': _date_to_tz(a['ann_date']),
+                # V1.3 P0-Hotfix (E4/E04.3)：首次观测一律取真实系统时钟，禁止倒签为 ann_date
+                'first_observed_at': observed_now,
                 'availability_basis': 'system_observed',
                 'content_hash': _content_hash(a['ts_code'], stat_date, kind,
                                               a['announcement_id'], title),
@@ -115,8 +117,12 @@ class FinancialVersionManager:
         stats: Dict[str, Any] = {'packs': 0, 'rows': 0, 'failed': []}
         entries = fetch_pack_list()
         if not periods:
-            periods = [e['name'][4:12] for e in entries[:8]
-                       if e['name'].startswith('gpcw')]
+            today_ymd = datetime.now().strftime('%Y%m%d')
+            periods = [
+                e['name'][4:12] for e in entries
+                if e['name'].startswith('gpcw') and len(e['name']) >= 12
+                and e['name'][4:12] <= today_ymd
+            ][:8]
         rows: List[Dict[str, Any]] = []
         for period in periods:
             try:
@@ -162,6 +168,40 @@ class FinancialVersionManager:
         if rows and not dry_run:
             self.db.upsert_financial_report_versions(rows)
         return {'success': not stats['failed'] or bool(rows), 'stats': stats}
+
+    def run_gpcw_hotfix_sync(
+        self, periods: Optional[List[str]] = None,
+        dry_run: bool = False,
+        project_to_base: bool = True,
+        backfill_disclosure: bool = True,
+    ) -> Dict[str, Any]:
+        """V1.3 P0-Hotfix (E6 / P0-4 / E04)：季度包日增入版本表 + 受控兼容投射旧主表 + 精确披露日回填。
+
+        - 先对已入库的 gpcw MD5 做增量跳过（避免盘后重复下载未变化的旧期包）；
+        - 写入 financial_report_version 后，受控投射至 base_financial_report
+          (value_source='tdx_gpcw_pack', historical_asof_safe=FALSE)；
+        - 执行按精确期别对齐的披露日回填，打通正式估值/否决/复盘数据出口。
+        """
+        self.db.ensure_review_tables()
+        pack_res = self.build_pack_versions(periods=periods, dry_run=dry_run)
+        out: Dict[str, Any] = {
+            'success': bool(pack_res.get('success')),
+            'stats': {
+                'packs': pack_res.get('stats') or {},
+                'projected_rows': 0,
+                'disclosure_updated': 0,
+                'rows': int((pack_res.get('stats') or {}).get('rows') or 0),
+            },
+            'errors': list((pack_res.get('stats') or {}).get('failed') or []),
+        }
+        if not dry_run and out['success'] and project_to_base:
+            proj = self.db.project_gpcw_to_base_financial_report(periods=periods)
+            out['stats']['projected_rows'] = int(proj.get('projected_rows') or 0)
+            if backfill_disclosure:
+                out['stats']['disclosure_updated'] = int(
+                    self.db.backfill_financial_disclosure_dates()
+                )
+        return out
 
     def run(self, days_back: int = 10, periods: Optional[List[str]] = None,
             dry_run: bool = False) -> Dict[str, Any]:

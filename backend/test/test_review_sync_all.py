@@ -99,7 +99,9 @@ def test_one_key_wave_layout(monkeypatch):
 
     assert [name for name, _ in order] == [
         'index', 'overseas', 'overseas_kline', 'valuation_idx', 'announcement',
-        'disclosure', 'lhb', 'margin', 'ths_finance', 'industry', 'bj_kline',
+        'disclosure', 'lhb', 'margin', 'ths_finance',
+        # V1.3 P0-Hotfix (E04.2/E6)：gpcw_finance 入盘后编排，前置依赖 valuation_calc
+        'gpcw_finance', 'industry', 'bj_kline',
         'news', 'hkex_connect', 'etf_scale',
         # F15（方案 V1.0 §F15）：macro/option 入盘后编排
         'macro', 'option',

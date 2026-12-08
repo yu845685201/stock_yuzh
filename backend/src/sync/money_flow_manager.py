@@ -241,6 +241,64 @@ class MoneyFlowManager:
         }
         return stocks, stats
 
+    def _select_forced_codes(self, trade_date: str,
+                             codes: List[str]) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        """定向补采 codes：从当日 his_kline_day 快照装载完整上下文（amount/ohlc/preclose/is_st），
+        过滤无成交/停牌股（amount<=0），避免 stub 行导致 big_net_pct 置空及非触板股误写封板表。"""
+        target_codes: List[str] = []
+        seen: set = set()
+        for c in codes:
+            raw = str(c or '').strip()
+            if not raw:
+                continue
+            low = raw.lower()
+            if low.startswith(('sh.', 'sz.', 'bj.')) and len(low) == 9 and low[3:].isdigit():
+                ts_code = low
+            elif low.startswith(('sh', 'sz', 'bj')) and len(low) == 8 and low[2:].isdigit():
+                ts_code = f'{low[:2]}.{low[2:]}'
+            else:
+                code6 = ts_code_to_code6(raw)
+                ts_code = code6_to_ts_code(code6)
+            if ts_code not in seen:
+                seen.add(ts_code)
+                target_codes.append(ts_code)
+
+        snapshot = self.db.fetch_day_kline_snapshot(trade_date)
+        if not snapshot:
+            raise ReviewSyncFailure(f'当日 {trade_date} 全市场日K为空——先跑 sync-kline-day')
+
+        snap_by_code = {r['ts_code']: r for r in snapshot if r.get('ts_code')}
+        stocks: List[Dict[str, Any]] = []
+        skipped_suspended: List[str] = []
+        skipped_missing_kline: List[str] = []
+        for ts_code in target_codes:
+            row = snap_by_code.get(ts_code)
+            if row is None:
+                skipped_missing_kline.append(ts_code)
+                continue
+            amt = _to_float(row.get('amount'))
+            if amt is None or amt <= 0:
+                skipped_suspended.append(ts_code)
+                continue
+            stocks.append(row)
+
+        if skipped_suspended:
+            logger.info(f"资金流定向补采 {trade_date}：跳过停牌/无成交股 {len(skipped_suspended)} 只")
+        if skipped_missing_kline:
+            logger.warning(f"资金流定向补采 {trade_date}：日K快照缺失 {len(skipped_missing_kline)} 只: "
+                           f"{skipped_missing_kline[:20]}")
+
+        sub_stats: Dict[str, Any] = {
+            'snapshot_total': len(snapshot),
+            'requested_codes': len(target_codes),
+            'selected': len(stocks),
+            'skipped_suspended': len(skipped_suspended),
+            'skipped_missing_kline': len(skipped_missing_kline),
+            'missing_kline_codes': skipped_missing_kline,
+            'forced_codes': True,
+        }
+        return stocks, sub_stats
+
     # ---------- 主流程 ----------
 
     def execute(self, trade_date: Optional[str] = None, codes: Optional[List[str]] = None,
@@ -255,12 +313,7 @@ class MoneyFlowManager:
         result: Dict[str, Any] = {'success': False, 'stats': stats, 'errors': [], 'blocked': False}
         try:
             if codes:
-                stocks = []
-                for c in codes:
-                    code6 = ts_code_to_code6(c)
-                    stocks.append({'ts_code': code6_to_ts_code(code6), 'stock_code': code6,
-                                   'stock_name': '', 'amount': None})
-                stats['subset'] = {'selected': len(stocks), 'forced_codes': True}
+                stocks, stats['subset'] = self._select_forced_codes(trade_date, codes)
             else:
                 stocks, stats['subset'] = self.select_abnormal_stocks(trade_date)
             stats['stocks_total'] = len(stocks)
@@ -335,7 +388,13 @@ class MoneyFlowManager:
                 self.db.upsert_seal_stats(seal_rows)
             result['success'] = stats['stocks_failed'] == 0 and stats['stocks_ok'] > 0
             if not pending:
-                result['success'] = True
+                missing_kline_n = int((stats.get('subset') or {}).get('skipped_missing_kline', 0))
+                if missing_kline_n > 0 and stats['stocks_total'] == 0:
+                    result['errors'].append(
+                        f'定向补采标的在 {trade_date} his_kline_day 中缺失（{missing_kline_n} 只），无法计算资金流')
+                    result['success'] = False
+                else:
+                    result['success'] = True
         except ReviewSyncFailure as e:
             result['errors'].append(str(e))
         finally:
@@ -627,13 +686,27 @@ class MoneyFlowManager:
     def _write_report(self, result: Dict[str, Any]) -> Optional[str]:
         stats = result['stats']
         sub = stats['subset']
+        if sub.get('forced_codes'):
+            subset_line = (
+                f"- 定向补采：请求 {sub.get('requested_codes', 0)} 只 -> 选中 {sub.get('selected', 0)} 只"
+                f"（跳过停牌/无成交 {sub.get('skipped_suspended', 0)}，"
+                f"日K缺失 {sub.get('skipped_missing_kline', 0)}）"
+            )
+        elif sub.get('full_market'):
+            subset_line = (
+                f"- 全市场模式：快照 {sub.get('snapshot_total', 0)} 只 -> 选中 {sub.get('selected', 0)} 只"
+            )
+        else:
+            subset_line = (
+                f"- 子集：快照 {sub.get('snapshot_total', 0)} 只 -> 涨跌停 {sub.get('limit_hits', 0)}，"
+                f"炸板 {sub.get('burst_hits', 0)}，"
+                f"|涨跌幅|≥{self.pct_threshold * 100:.0f}% {sub.get('pct_hits', 0)}，"
+                f"成交额Top{self.top_amount_n} {sub.get('top_amount', 0)} -> 选中 {sub.get('selected', 0)} 只"
+                f"（灰度上限 {self.gray_limit}）"
+            )
         lines = [
             f"- 数据日期：{stats['trade_date']}；口径：近似口径:分笔分桶（方案 4.10）",
-            f"- 子集：快照 {sub.get('snapshot_total', 0)} 只 -> 涨跌停 {sub.get('limit_hits', 0)}，"
-            f"炸板 {sub.get('burst_hits', 0)}，"
-            f"|涨跌幅|≥{self.pct_threshold * 100:.0f}% {sub.get('pct_hits', 0)}，"
-            f"成交额Top{self.top_amount_n} {sub.get('top_amount', 0)} -> 选中 {sub.get('selected', 0)} 只"
-            f"（灰度上限 {self.gray_limit}）",
+            subset_line,
             f"- 抓取：成功 {stats['stocks_ok']}，失败 {stats['stocks_failed']}，"
             f"分笔总数 {stats['total_trades']}；封板指标 {stats.get('seal_rows', 0)} 行",
             f"- 大单阈值：{self.big_amount_threshold:.0f} 元；自动降速触发：{'是' if stats['timeout_throttle'] else '否'}",

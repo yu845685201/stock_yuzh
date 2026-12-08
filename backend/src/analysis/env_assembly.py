@@ -35,9 +35,10 @@ from typing import Any, Dict, List, Optional, Sequence
 import pandas as pd
 
 from ..review.valuation_calc import (
-    OK, pe_deducted_annualized, pe_digestion_years, peg, profit_cagr_hist,
+    INSUFFICIENT, OK, CalcResult,
+    pe_deducted_annualized, pe_digestion_years, peg, profit_cagr_hist,
 )
-from ..utils.financial_ttm import single_quarter, ttm_series
+from ..utils.financial_ttm import single_quarter_latest_map, ttm_series
 from .candidate_rules import BUY_RULES
 from .candidate_veto import load_candidate_veto_map
 from .limit_up_rules import board_of, dynamic_thresholds, limit_pct_series
@@ -103,12 +104,18 @@ def _rps_map(reader, as_of: str, windows: Sequence[int] = (20, 60)) -> Dict[str,
         return {}
     df = pd.DataFrame(rows, columns=['ts_code', 'trade_date', 'close'])
     df['close'] = pd.to_numeric(df['close'], errors='coerce')
+    # T-12：剔除当日未入库（最新日 < as_of）的陈旧/漏采个股，避免 T 日股与 T-1 日股
+    # 混排同一 RPS 截面（当全市场有当日行情时生效）
+    as_of_s = str(as_of).replace('-', '')[:8]
+    has_as_of_market = bool((df['trade_date'].astype(str) == as_of_s).any())
     out: Dict[str, Dict[int, float]] = {}
     for w in windows:
         pct: Dict[str, float] = {}
         for ts_code, g in df.groupby('ts_code', sort=False):
             g = g.sort_values('trade_date')
             if len(g) < w + 1:
+                continue
+            if has_as_of_market and str(g['trade_date'].iloc[-1]) != as_of_s:
                 continue
             base = g['close'].iloc[-(w + 1)]
             last = g['close'].iloc[-1]
@@ -173,15 +180,19 @@ def assemble_valuation(reader, as_of: str, config_manager) -> Dict[str, Valuatio
                 'n': n,
             }
 
-    # ③ 财报 TTM 序列 → CAGR；同期算单季 → 年化 PE（归母×4 降级口径）
+    # ③ 财报 TTM 序列 → CAGR；单季严格按同年度相邻期差分（V1.3 P0-Hotfix 修复 E14）
+    # 补充 as_of 披露日截断，防止历史回放泄漏未来财报；无真实扣非字段时绝不拿归母冒充扣非年化 PE
     fin_rows = reader._query(
         "SELECT ts_code, stat_date, net_profit FROM base_financial_report "
-        "WHERE stat_date >= %s ORDER BY ts_code, stat_date",
-        (str(int(as_of[:4]) - int(p['cagr_years']) - 1) + '0101',))
+        "WHERE stat_date >= %s "
+        "  AND (disclosure_date IS NULL OR disclosure_date <= %s) "
+        "ORDER BY ts_code, stat_date",
+        (str(int(as_of[:4]) - int(p['cagr_years']) - 1) + '0101', str(as_of)))
     cagr_map: Dict[str, float] = {}
     annualized_map: Dict[str, Any] = {}
     if fin_rows:
-        reports = [{'ts_code': r[0], 'stat_date': r[1], 'net_profit': r[2]}
+        reports = [{'ts_code': r[0], 'stat_date': r[1], 'net_profit': r[2],
+                    'net_profit_deducted': (r[3] if len(r) > 3 else None)}
                    for r in fin_rows]
         series_df = ttm_series(reports)
         years = float(p['cagr_years'])
@@ -192,21 +203,26 @@ def assemble_valuation(reader, as_of: str, config_manager) -> Dict[str, Valuatio
             res = profit_cagr_hist(vals, years)
             if res.status == OK and res.value is not None:
                 cagr_map[ts_code] = res.value
-        # 单季换算：最新期累计 − 上年同期累计（同一 reports，按 (ts_code, md) 配对）
-        fin_df = pd.DataFrame(reports)
-        fin_df['year'] = fin_df['stat_date'].astype(str).str[:4]
-        fin_df['md'] = fin_df['stat_date'].astype(str).str[4:8]
-        prev_same = fin_df[['ts_code', 'year', 'md', 'net_profit']].copy()
-        prev_same['year'] = (prev_same['year'].astype(int) + 1).astype(str)
-        prev_same = prev_same.rename(columns={'net_profit': 'prev_same_cum'})
-        merged = fin_df.merge(prev_same, on=['ts_code', 'year', 'md'], how='inner')
-        # P3-1（C4）：市值查表 O(1) 化（原 iterrows 内全表布尔过滤 O(N×M)）
+        # 单季扣非年化 PE（E14 修复）：
+        # 1. 严格按同年度相邻累计期差分（Q1=0331, Q2=0630-0331, Q3=0930-0630, Q4=1231-0930）；
+        # 2. 仅当输入包含真实扣非归母净利 net_profit_deducted 时才计算扣非年化 PE，
+        #    绝不将归母净利冒充扣非净利，也不再用“本期累计-上年同期累计”同比差冒充单季！
+        sq_deducted_map = single_quarter_latest_map(reports, value_col='net_profit_deducted')
         mv_map = anchor.set_index('ts_code')['total_mv'].to_dict()
-        for _, r in merged.iterrows():
-            sq = single_quarter(r['net_profit'], r['prev_same_cum'])
-            mv = mv_map.get(r['ts_code'])
-            mv = float(mv) if mv is not None and pd.notna(mv) else None
-            annualized_map[r['ts_code']] = pe_deducted_annualized(sq, mv)
+        for ts_code in mv_map:
+            mv = mv_map.get(ts_code)
+            mv_f = float(mv) if mv is not None and pd.notna(mv) else None
+            sq_entry = sq_deducted_map.get(ts_code)
+            if sq_entry is not None and sq_entry[1] is not None:
+                annualized_map[ts_code] = pe_deducted_annualized(sq_entry[1], mv_f)
+            else:
+                annualized_map[ts_code] = CalcResult(
+                    status=INSUFFICIENT,
+                    value=None,
+                    unit='x',
+                    reason='缺少真实扣非归母净利润（不以归母净利冒充）',
+                    calculation_id='pe_deducted_missing',
+                )
 
     out: Dict[str, ValuationDigest] = {}
     for _, row in anchor.iterrows():

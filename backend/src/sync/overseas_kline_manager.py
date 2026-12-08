@@ -23,8 +23,9 @@
 
 import logging
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from ..config.config_manager import ConfigManager
 from ..data_sources.http_collector_base import ReviewBlockedError
@@ -51,10 +52,13 @@ _WINDOW_COUNT = 800
 
 # 对拍容差（方案 §7.1：偏差 > 0.5% 记告警）
 _CROSS_CHECK_TOL = 0.005
-# qfq 重述判定容差（增量尾部重叠 close 与库内偏差超过即视为复权基准滚动/源修订）
-_RESTATE_TOL = 0.001
+# qfq 重述判定默认容差（T-02：历史日相对偏差 > 0.2%，且排除库内最新 1 根盘中/结算刷新）
+_RESTATE_TOL = 0.002
+_RESTATE_MAX_PER_RUN = 5
 # 冻结 tripwire：连续相同 close 的市场日数
 _FROZEN_STREAK = 3
+_TZ_HK = ZoneInfo('Asia/Hong_Kong')
+_TZ_NY = ZoneInfo('America/New_York')
 
 # kline 代码 ↔ sina 快照代码（双源对拍；仅 4 个有快照对应，hkHSCEI/hkHSTECH 无）
 _CROSS_CHECK_PAIRS = [
@@ -88,6 +92,10 @@ class OverseasKlineManager:
         # 外围指数链（overseas_index_scan）维持 6 指数口径不受扰动
         self.futures: List[Dict[str, str]] = list(review.get('overseas_kline_futures', []) or [])
         self.init_years = int(review.get('overseas_kline_init_years', 10))
+        # T-02（选项 A：单源 ifzq 纯净 + 盘中拦截 + 重述防雪崩配额）
+        self.strip_intraday = bool(review.get('overseas_kline_strip_intraday', True))
+        self.restate_tol = float(review.get('overseas_kline_restate_tol', _RESTATE_TOL))
+        self.max_restate_per_run = int(review.get('overseas_kline_max_restate_per_run', _RESTATE_MAX_PER_RUN))
         # 代码注册表：code -> {name, a_code, is_stock, adj_type}（重复代码后到者忽略）
         self.registry: Dict[str, Dict[str, Any]] = {}
         for item in self.indices + self.stocks + self.futures:
@@ -154,18 +162,27 @@ class OverseasKlineManager:
                         stats['rows'] += len(rows)
                         latest_before[code] = last
                     stats['codes_ok'] += 1  # 窗口内无行（如 HSTECH 发布前）不算失败
-                    self._frozen_tripwire(code, stats)
-                except ReviewBlockedError:
+                    try:
+                        self._frozen_tripwire(code, stats)
+                    except Exception as te:
+                        logger.debug(f'[overseas_kline] {code} 冻结监控跳过: {te}')
+                except ReviewBlockedError as e:
                     result['blocked'] = True
-                    result['errors'].append(f'{code} 风控急停（已完成代码已入库，重跑续）')
-                    break
-                except (IfzqSourceError, ValueError) as e:
                     stats['failed'].append(code)
-                    result['errors'].append(f'{code}: {e}')
+                    result['errors'].append(
+                        f'{code} 风控急停（已完成 {stats["codes_ok"]} 个代码已入库，重跑续）: {e}')
+                    break
+                except Exception as e:
+                    # T-02：捕获 HTTPError(501)、超时、IfzqSourceError 等全部单代码异常，不炸毁整源
+                    stats['failed'].append(code)
+                    result['errors'].append(f'{code}: {type(e).__name__}: {e}')
+                    logger.warning(f'[overseas_kline] {code} 采集失败（单代码隔离，继续后续标的）: {e}')
             # 双源对拍（best-effort，告警不阻塞）
             if latest_before:
                 result['warnings'].extend(self._cross_check_with_sina(latest_before))
-            result['success'] = stats['codes_ok'] > 0 and not result['blocked']
+            has_fail = bool(stats['failed']) or result['blocked']
+            result['partial'] = stats['codes_ok'] > 0 and has_fail
+            result['success'] = stats['codes_ok'] > 0 and not has_fail
         finally:
             result['duration'] = (datetime.now() - started).total_seconds()
             if not dry_run:
@@ -174,13 +191,35 @@ class OverseasKlineManager:
 
     # ---------- 采集 ----------
 
+    def _strip_unfinished_intraday_bar(
+        self, code: str, rows: List[Dict[str, Any]],
+        now_utc: Optional[datetime] = None,
+    ) -> List[Dict[str, Any]]:
+        """T-02：若末根 trade_date 等于市场当地今日且尚未过收盘结算时刻，剥离未收盘盘中 bar。"""
+        if not rows or not getattr(self, 'strip_intraday', True):
+            return rows
+        now_utc = now_utc or datetime.now(timezone.utc)
+        if now_utc.tzinfo is None:
+            now_utc = now_utc.replace(tzinfo=timezone.utc)
+        is_us = IfzqSource.is_us_code(code)
+        tz = _TZ_NY if is_us else _TZ_HK
+        close_cutoff = dtime(16, 10) if is_us else dtime(16, 15)
+        local_now = now_utc.astimezone(tz)
+        local_today = local_now.strftime('%Y%m%d')
+        if str(rows[-1].get('trade_date') or '') == local_today and local_now.time() < close_cutoff:
+            logger.info(
+                f'[overseas_kline] {code} 剥离盘中未收盘 bar '
+                f'({local_today} {local_now:%H:%M} < {close_cutoff:%H:%M})')
+            return rows[:-1]
+        return rows
+
     def _collect_code(self, code: str, info: Dict[str, Any],
                       windows: Optional[List[Tuple[str, str]]],
                       stats: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
         """单代码采集：init/区间走分窗，增量走尾部窗口；返回 (末行信息, 待入库行)。
 
-        增量模式先做 qfq 重述检测：尾部与库内重叠日期 close 变化 → 全历史重拉
-        （公司行动后 qfq 基准滚动，避免表内新旧基准拼接出人为跳变）。
+        增量模式先剥离盘中未收盘 bar，再做 qfq 重述检测（仅针对 qfq 个股且排除库内最新 1 根
+        盘中/盘后结算刷新，防半日 K 线刷新误触发 10 年重拉雪崩）。
         """
         if info.get('source') == 'sina_futures':
             return self._collect_sina_futures(code, windows)
@@ -191,15 +230,28 @@ class OverseasKlineManager:
                 logger.info(f'[overseas_kline] {code} 库内无行，尾部 {count} 根种子'
                             f'（完整历史请执行 --init）')
             parsed = self._fetch_and_selfcheck(code, None, None, count, stats)
-            restated = self._detect_restatement(code, parsed['rows'])
+            tail_rows = self._strip_unfinished_intraday_bar(code, parsed['rows'])
+            restated = self._detect_restatement(
+                code, tail_rows, adj_type=info.get('adj_type', 'qfq'), db_latest=latest)
+            max_per_run = int(getattr(self, 'max_restate_per_run', _RESTATE_MAX_PER_RUN))
             if restated:
-                logger.warning(f'[overseas_kline] {code} 检测到 qfq 重述 {restated}，全历史重拉')
-                stats['qfq_refresh'].append(code)
-                rows = self._fetch_windows(code, self._init_windows(), stats)
+                qfq_list = stats.setdefault('qfq_refresh', [])
+                if max_per_run > 0 and len(qfq_list) >= max_per_run:
+                    stats.setdefault('qfq_deferred', []).append(code)
+                    logger.warning(
+                        f'[overseas_kline] {code} 检测到 qfq 重述 {restated}，但已达本轮重拉配额 '
+                        f'{max_per_run}，先入尾窗并延后重拉')
+                    rows = tail_rows
+                else:
+                    logger.warning(f'[overseas_kline] {code} 检测到 qfq 重述 {restated}，全历史重拉')
+                    qfq_list.append(code)
+                    rows = self._strip_unfinished_intraday_bar(
+                        code, self._fetch_windows(code, self._init_windows(), stats))
             else:
-                rows = parsed['rows']
+                rows = tail_rows
         else:
-            rows = self._fetch_windows(code, windows, stats)
+            rows = self._strip_unfinished_intraday_bar(
+                code, self._fetch_windows(code, windows, stats))
         for r in rows:
             r['adj_type'] = info['adj_type']  # 指数 raw / 个股 qfq（滚动口径）
         last = {'trade_date': rows[-1]['trade_date'], 'close': rows[-1]['close']} \
@@ -272,20 +324,34 @@ class OverseasKlineManager:
             raise IfzqSourceError(alarm)
         return parsed
 
-    def _detect_restatement(self, code: str, rows: List[Dict[str, Any]]) -> List[str]:
-        """增量尾部与库内重叠日期的 close 变化检测（返回重述日期清单）"""
-        if not rows:
+    def _detect_restatement(
+        self, code: str, rows: List[Dict[str, Any]],
+        adj_type: str = 'qfq', db_latest: Optional[str] = None,
+    ) -> List[str]:
+        """增量尾部与库内重叠历史日期的 qfq 重述检测（返回重述日期清单）。
+
+        T-02 防误触发规则：
+        1. 仅对 qfq 个股检测（raw 指数无除权基准滚动，直接尾窗 upsert 即可）；
+        2. 排除 db_latest 单根最新日——库内末日若曾写入盘中半日价或收盘微调，由尾窗
+           直接覆盖修复，绝不误判为除权重述引发 10 年全历史重拉雪崩。
+        """
+        if not rows or adj_type != 'qfq':
             return []
         db_closes = self.db.fetch_overseas_klines_since(code, rows[0]['trade_date'])
         if not db_closes:
             return []
+        latest_key = str(db_latest) if db_latest else max(str(k) for k in db_closes)
+        tol = float(getattr(self, 'restate_tol', _RESTATE_TOL))
         restated = []
         for r in rows:
-            db_close = db_closes.get(r['trade_date'])
-            if db_close is None or r['close'] is None:
+            td = str(r['trade_date'])
+            if td == latest_key:
                 continue
-            if abs(r['close'] - db_close) / db_close > _RESTATE_TOL:
-                restated.append(r['trade_date'])
+            db_close = db_closes.get(td)
+            if db_close is None or not db_close or r['close'] is None:
+                continue
+            if abs(r['close'] - db_close) / abs(db_close) > tol:
+                restated.append(td)
         return restated
 
     def _frozen_tripwire(self, code: str, stats: Dict[str, Any]) -> None:

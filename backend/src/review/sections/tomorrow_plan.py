@@ -42,9 +42,38 @@ _BASE_POSITIONING = {
     # 组合态话术不得偏向单边定性）
     '回暖/震荡': '中性偏观望、方向待确认——回暖与震荡证据并存时不单边定性：'
                  '主线与梯队验证通过后再参与，主线不清晰时降低操作频率',
-    '冰点': '观察等企稳——跌停家数收敛与溢价转正前不左侧；企稳信号=跌停<涨停 且 溢价>0',
+    '冰点': '观察等企稳——跌停<涨停 且 昨日涨停溢价均值>0 且 空间板>2板 且 炸板率<50% 触发前不左侧',
     '退潮': '防守降仓——避开高位股与断板梯队，等待高度重建或冰点后的企稳信号',
 }
+
+
+def build_ice_exit_text(sent_data: Optional[Dict[str, Any]] = None,
+                        review_cfg: Optional[Dict[str, Any]] = None) -> str:
+    """冰点企稳解封条件单一出处（T3 2026-12-02：统一导语与候选池两处文案并补齐炸板率项）。"""
+    ice_cfg = (((review_cfg or {}).get('sentiment_rules') or {}).get('ice') or {})
+    max_streak_lte = int(ice_cfg.get('max_streak_lte', 2))
+    burst_rate_gte = float(ice_cfg.get('burst_rate_gte', 0.5))
+    cond = (f'跌停<涨停 且 昨日涨停溢价均值>0 且 '
+            f'空间板>{max_streak_lte}板 且 炸板率<{burst_rate_gte:.0%}')
+    if not sent_data:
+        return cond
+    pending: List[str] = []
+    lu = sent_data.get('limit_up_count')
+    ld = sent_data.get('limit_down_count')
+    if lu is not None and ld is not None and ld >= lu:
+        pending.append(f'跌停({ld})需小于涨停({lu})')
+    pm = sent_data.get('premium_mean')
+    if pm is not None and float(pm) <= 0:
+        pending.append(f'昨日涨停溢价均值({float(pm):+.2f}%)需转正')
+    ms = sent_data.get('max_streak')
+    if ms is not None and int(ms) <= max_streak_lte:
+        pending.append(f'空间板({int(ms)}板)需>{max_streak_lte}板')
+    br = sent_data.get('burst_rate')
+    if br is not None and float(br) >= burst_rate_gte:
+        pending.append(f'炸板率({float(br):.1%})需回落至<{burst_rate_gte:.0%}')
+    if pending:
+        return f"{cond}（当前待修复：{'；'.join(pending)}）"
+    return cond
 
 #: 未知状态兜底倾向（按震荡口径处理；组合态已有专属映射，不再兜底到"回暖"）
 _FALLBACK_POSITIONING = _BASE_POSITIONING['震荡']
@@ -112,7 +141,10 @@ def build(agg: Dict[str, Any], review_cfg: Optional[Dict[str, Any]] = None) -> L
     # --- 基准定位 ---
     cycle = m.get('cycle') or {}
     position = str(cycle.get('position') or '')
-    stance = _match_positioning(position)
+    if position == '冰点':
+        stance = f'观察等企稳——企稳信号：{build_ice_exit_text(m, review_cfg)}；触发前不左侧'
+    else:
+        stance = _match_positioning(position)
     basis_bits = [f'情绪定位 {position or "待校准"}']
     if m.get('max_streak') is not None:
         basis_bits.append(f'空间板 {m["max_streak"]} 板')
@@ -244,7 +276,7 @@ def build(agg: Dict[str, Any], review_cfg: Optional[Dict[str, Any]] = None) -> L
         blocks.append({'type': 'bullets', 'items': obs})
 
     # --- 转天买入候选（观察池 + 买入决策树）---
-    blocks.extend(_buy_candidates(agg, rules))
+    blocks.extend(_buy_candidates(agg, rules, review_cfg=review_cfg))
 
     # --- 口径注记 ---
     blocks.append({'type': 'note',
@@ -418,7 +450,8 @@ def _r1_empty_text(cand: Dict[str, Any]) -> str:
     return '无入选（池数据缺失：当日无连板≥2 截面）'
 
 
-def _buy_candidates(agg: Dict[str, Any], rules: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _buy_candidates(agg: Dict[str, Any], rules: Dict[str, Any],
+                    review_cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """转天买入候选（观察池·§3.3 2026-11-24 修订）：消费**发布批次**
     ``agg['candidate_publication']`` 的 published 名单（情绪开放 + ADX 闸门 +
     弱档 + 五维评分排序 + top_n 截取在 candidate_publication 单一实现），
@@ -459,11 +492,16 @@ def _buy_candidates(agg: Dict[str, Any], rules: Dict[str, Any]) -> List[Dict[str
     # 同源；正式右侧候选 0 只对读者与次日核验同口径）
     if not open_types:
         reason = pub.get('close_reason') or ''
+        sent_data = (agg.get('sentiment') or {}).get('data') or {}
         if position in ('冰点', '退潮'):
             blocks.append({'type': 'para', 'text': f'情绪定位{position}：本轮不出买入候选'
-                            + ('；企稳信号（跌停<涨停 且 昨日涨停溢价>0 且 空间板高度回升）'
+                            + (f'；企稳信号（{build_ice_exit_text(sent_data, review_cfg)}）'
                                ' 触发后，下一报告期再开放候选' if position == '冰点'
                                else '（防守降仓期，避开高位股与断板梯队）；高度重建或冰点企稳后再开放')})
+            # T3（2026-12-02）：冰点/退潮关闭时仍常驻输出主闸门 + 上证剔科创影子闸门读数，
+            # 既兑现剥离科创板触点 4，又保证解读层引用双轨均线/ADX 100% 命中报告正文
+            if adx_info:
+                blocks.append({'type': 'para', 'text': _gate_note(adx_info, market_weak)})
         elif gate == 'closed' and position in ('高潮', '回暖/震荡'):
             blocks.append({'type': 'para', 'text': _gate_note(adx_info, market_weak)})
             blocks.append({'type': 'para',
@@ -602,6 +640,28 @@ def _gate_note(adx_info: Dict[str, Any], market_weak: bool) -> str:
                     f"收盘 {adx_info['close']:.0f} vs MA20 {adx_info['ma20']:.0f}）"
                     if adx_info.get('adx') is not None
                     else f"（{adx_info.get('reason', '数据不足')}）")) + weak_note
+    cmp_info = adx_info.get('compare') or {}
+    if cmp_info.get('as_of') is not None:
+        c_name = cmp_info.get('name') or cmp_info.get('index') or '上证剔科创'
+        c_close = cmp_info.get('close')
+        c_ma20 = cmp_info.get('ma20')
+        c_ma60 = cmp_info.get('ma60')
+        if cmp_info.get('hl_envelope_only'):
+            c_adx_part = 'ADX 待补（无分钟线实体包络，仅对照均线）'
+        elif cmp_info.get('adx') is not None:
+            c_adx_part = (f"闸门 {cmp_info.get('gate')}，ADX {cmp_info['adx']}"
+                          f"{'↑' if cmp_info.get('adx_rising') else '↓'}")
+        else:
+            c_adx_part = cmp_info.get('reason') or '数据不足'
+        ma_part = (f"收盘 {c_close:.0f} vs MA20 {c_ma20:.0f}"
+                   + (f" / MA60 {c_ma60:.0f}" if c_ma60 is not None else '')) \
+            if (c_close is not None and c_ma20 is not None) else ''
+        c_weak = '弱档生效' if cmp_info.get('market_weak') else '弱档未生效'
+        gate_note += f"\n对照影子闸门（{c_name} {cmp_info.get('index')}）：{c_adx_part}"
+        if ma_part:
+            gate_note += f"，{ma_part}——{c_weak}"
+        if cmp_info.get('divergent') and cmp_info.get('divergence_note'):
+            gate_note += f"\n⚠ {cmp_info['divergence_note']}"
     return gate_note
 
 

@@ -37,7 +37,11 @@ from .collection_contracts import (
     entry_to_partition_result,
     new_id,
 )
-from .source_expectations import DATASET_REGISTRY, expected_partition
+from .source_expectations import (
+    DATASET_REGISTRY,
+    expected_partition,
+    should_include_margin_target_day,
+)
 # 批次3（数据采集链路耗时优化技术方案 V1.1 §5.1）：补采待办/域冷却
 from ..database.dao_collection_retry import domain_for_source
 # 限流方案 20261120 §1/§2：拒绝分类常量与主机级域映射
@@ -51,7 +55,7 @@ logger = logging.getLogger(__name__)
 # 调度的提交优先序（就绪扫描按此序，先提交快源腾槽）。
 DEFAULT_SOURCES = [
     'index', 'factor', 'overseas', 'overseas_kline', 'valuation_idx', 'announcement',
-    'disclosure', 'lhb', 'margin', 'ths_finance', 'money_flow', 'valuation_calc',
+    'disclosure', 'lhb', 'margin', 'ths_finance', 'gpcw_finance', 'money_flow', 'valuation_calc',
     'sentiment_metrics', 'industry', 'bj_kline',     'news',
     # 资金锚两源（B7）： runners/波次/labels 早已就绪，仅默认集漏配导致
     # sync-review-all 永不执行、--sources 显式指定报"未知源名"
@@ -86,25 +90,46 @@ KLINE_SOURCE = 'kline'
 #   失败不阻塞龙虎榜/两融，仅保证不与它们并发打同一域。
 SOURCE_DEPENDENCIES = {
     'ths_finance': {'announcement', 'disclosure'},
+    # V1.3 P0-Hotfix (E04.2 / E6)：gpcw_finance 接通季度包日增与旧主表兼容投射，
+    # 排在 announcement/disclosure 之后，作为 valuation_calc / sentiment_metrics 前置硬依赖
+    'gpcw_finance': {'announcement', 'disclosure'},
     'kline': {'shares_xdxr'},
     'factor': {'kline'},
     'money_flow': {'kline'},
-    'valuation_calc': {'kline', 'ths_finance'},
-    'sentiment_metrics': {'kline', 'ths_finance'},
+    'valuation_calc': {'kline', 'ths_finance', 'gpcw_finance'},
+    'sentiment_metrics': {'kline', 'ths_finance', 'gpcw_finance'},
     'lhb': {'disclosure'},
     'margin': {'lhb'},
     # F13（方案 V1.0 §F13）：etf_scale 走 query.sse.com.cn+szse.cn，与交易所域三源
     # 同域串行（排在 margin 之后，避免并发触发风控）
     'etf_scale': {'margin'},
 }
+# 并行模式下的长尾优先提交序（仅 parallel_sources=True 生效，不改变 DEFAULT_SOURCES
+# 展示序与串行拓扑序）：T-06 将周频最长源 concept（~1020s）置于 t=0 最高优占槽，
+# 消除 338s 晚提交长尾，同时优先提交 money_flow/industry/disclosure
+_PARALLEL_PRIORITY: Dict[str, int] = {
+    'concept': 0,
+    'money_flow': 1,
+    'industry': 2,
+    'disclosure': 3,
+    'kline': 4,
+    'factor': 5,
+}
+
+# T-06 多日追赶会话去重分类：前序历史日仅跑日期参数化源，末日统一跑全量/快照源与情绪重算
+DATE_SENSITIVE_CATCHUP_SOURCES = [
+    'factor', 'money_flow', 'announcement', 'lhb', 'margin',
+    'ths_finance', 'valuation_calc', 'bj_kline', 'option',
+]
+
 # 兼容保留（历史波次结构，仅作文档与旧测试参照，不再参与调度）
 SOURCE_WAVES = [
     ['index', 'factor', 'overseas', 'overseas_kline', 'valuation_idx', 'announcement',
      'disclosure', 'lhb', 'margin', 'money_flow', 'industry', 'concept', 'unlock',
      'hkex_connect', 'etf_scale', 'news', 'shares_xdxr',
      'ths_l2', 'bj_kline'],
-    ['ths_finance'],          # 依赖 announcement/disclosure 的当日披露清单
-    ['valuation_calc', 'sentiment_metrics'],   # 依赖 ths_finance 财报 + 日K
+    ['ths_finance', 'gpcw_finance'],          # 依赖 announcement/disclosure 的当日披露清单
+    ['valuation_calc', 'sentiment_metrics'],   # 依赖 ths_finance + gpcw_finance 财报 + 日K
 ]
 
 SOURCE_LABELS = {
@@ -113,7 +138,7 @@ SOURCE_LABELS = {
     'overseas_kline': '外围日K',
     'valuation_idx': '指数估值', 'announcement': '公告清单+业绩预告',
     'disclosure': '披露日历', 'lhb': '龙虎榜', 'margin': '两融',
-    'ths_finance': 'THS财报', 'money_flow': '分笔资金流', 'valuation_calc': 'PE/PB自算',
+    'ths_finance': 'THS财报', 'gpcw_finance': '通达信季度财务包', 'money_flow': '分笔资金流', 'valuation_calc': 'PE/PB自算',
     'hkex_connect': '互联互通(北向+南向)', 'etf_scale': 'ETF份额',
     'sentiment_metrics': '情绪指标日频',
     'industry': '行业分类', 'concept': '概念板块', 'unlock': '解禁日历',
@@ -143,6 +168,55 @@ def _announcement_with_versions(cm, as_of, dry):
             r.setdefault('errors', []).append('fin_versions 回填失败')
     except Exception as e:
         r.setdefault('errors', []).append(f'fin_versions: {e}')
+    return r
+
+
+def _gpcw_finance_with_v13(cm, as_of, dry):
+    """通达信季度财务包同步 + V1.3 五表最新期增量 + 当年新公告清洗入披露版本表。
+
+    - 先跑 P0-Hotfix（gpcw → financial_report_version → 受控投射 base_financial_report → 披露日回填）；
+    - 再轻量联动 V1.3 五表（仅最新 2 期，无变动时 100% 幂等跳过）与当年公告前置分类清洗入
+      financial_disclosure_release；V1.3 扩展步异常隔离，绝不阻塞旧路与下游估值。
+    """
+    from .financial_version_manager import FinancialVersionManager
+    r = FinancialVersionManager(cm).run_gpcw_hotfix_sync(dry_run=dry)
+    if dry or not r.get('success'):
+        return r
+    try:
+        from ..data_sources.tdx_reference_files import fetch_pack_list
+        from .financial_structured_manager import FinancialStructuredManager
+
+        sm = FinancialStructuredManager(cm)
+        entries = fetch_pack_list()
+        cutoff_ymd = str(as_of).replace('-', '')[:8] if as_of else datetime.now().strftime('%Y%m%d')
+        recent_periods = [
+            e['name'][4:12] for e in entries
+            if str(e.get('name') or '').startswith('gpcw') and len(str(e.get('name'))) >= 12
+            and str(e.get('name'))[4:12] <= cutoff_ymd
+        ][:2]
+        v13_periods: Dict[str, Any] = {}
+        for p in recent_periods:
+            try:
+                st = sm.ingest_gpcw_period(p, dry_run=False)
+                v13_periods[p] = {
+                    'processed': st.get('processed', 0),
+                    'published': st.get('published', 0),
+                    'unchanged': st.get('unchanged', 0),
+                    'conflicts': st.get('conflicts', 0),
+                }
+            except Exception as pe:
+                logger.warning(f'V1.3 五表期别 {p} 增量同步异常: {pe}')
+                v13_periods[p] = {'error': str(pe)}
+                r.setdefault('errors', []).append(f'v13_gpcw[{p}]: {pe}')
+        start_yr = int(str(as_of)[:4]) if as_of and str(as_of)[:4].isdigit() else datetime.now().year
+        rel_st = sm.sync_announcement_releases_from_daily(start_year=start_yr)
+        r.setdefault('stats', {})['v13_structured'] = {
+            'periods': v13_periods,
+            'releases': rel_st,
+        }
+    except Exception as e:
+        logger.warning(f'V1.3 五表增量联动异常（不阻塞旧路）: {e}')
+        r.setdefault('errors', []).append(f'v13_structured: {e}')
     return r
 
 
@@ -206,6 +280,7 @@ class ReviewSyncOrchestrator:
 
         # D01：运行上下文（目标业务日与运行模式解耦的第一步——显式 as_of 记为
         # BACKFILL，缺省 DAILY；runner 侧行为解耦属 D04/D05 范畴）
+        self._as_of_explicit = bool(as_of)
         ctx = RunContext(
             job_id=new_id(),
             target_date=as_of_str,
@@ -237,11 +312,21 @@ class ReviewSyncOrchestrator:
                     result['report_path'] = self._write_report(result, started)
                     return result
 
-        # 盘后采集数据源整合详细技术方案 V1.0 §2.1：目标日只解析一次——两融业务日
-        # 按"锚定日前一交易日"解析（expected_partition 优先，日历不可用回退锚定日），
-        # 期权等 T 日数据集取锚定日；runner 不再各自退回自然日。
-        # margin_target 经实例属性传递（_build_runners 签名保持 (as_of) 兼容既有 mock）
-        self._margin_target = self._resolve_dataset_business_date(ctx, 'margin', as_of_str)
+        # 盘后采集数据源整合详细技术方案 V1.0 §2.1 + T-01/T-04：目标日只解析一次——
+        # 缓存本轮 ctx、锚定日与各源 expected_date，供 F2 历史目标校验与两融追赶使用
+        self._current_ctx = ctx
+        self._current_as_of = as_of_str
+        self._expected_dates_by_source: Dict[str, str] = {}
+        for _s in requested:
+            self._expected_dates_by_source[_s] = self._resolve_dataset_business_date(
+                ctx, _s, as_of_str)
+        self._margin_target = self._expected_dates_by_source.get(
+            'margin', self._resolve_dataset_business_date(ctx, 'margin', as_of_str))
+        self._margin_include_as_of = (
+            self._margin_target != as_of_str
+            and should_include_margin_target_day(
+                as_of_str, cutoff_at=ctx.cutoff_at, db=self.db, config=self.config)
+        )
         runners = self._build_runners(as_of_str)
 
         # F4（方案 V1.0 §F4）：中间件健康预检——请求集含 tdx 依赖源时统一预检一次，
@@ -281,26 +366,41 @@ class ReviewSyncOrchestrator:
         summary += [summary_by_source[s] for s in WEEKLY_SOURCES if s in summary_by_source]
         result['summary'] = summary
 
-        result['success'] = any(e['status'] == '成功' for e in result['summary']) \
-            and not all(e['status'] in ('失败', '跳过') for e in result['summary'])
-        result['duration'] = (datetime.now(timezone.utc) - started).total_seconds()
+        # T-04：先完成盘后自动对账补齐与新鲜度巡检，再计算最终耗时、推导终态并 finish_job 落账
+        # （消除“先结账、后补修”的时序倒置，确保 sync_job/sync_partition 与最终报告一致）
+        result['reconcile'] = None
+        if not dry_run and bool((self.config.get('review_sync', {}) or {})
+                                .get('auto_reconcile_enabled', False)):
+            if set(wave_requested) & {KLINE_SOURCE, 'money_flow', 'valuation_calc', 'bj_kline'}:
+                try:
+                    from .review_reconcile_manager import ReviewReconcileManager
+                    rec = ReviewReconcileManager(self.config_manager).execute(
+                        trade_date=as_of_str, apply=True, save_to_csv=False)
+                    day_rec = (rec.get('days') or {}).get(as_of_str) or {}
+                    actions = day_rec.get('actions') or {}
+                    result['reconcile'] = {
+                        'success': bool(rec.get('success')),
+                        'clean': bool(rec.get('clean')),
+                        'duration': round(float(rec.get('duration') or 0.0), 1),
+                        'actions': actions,
+                        'report_path': rec.get('report_path'),
+                    }
+                    # 将对账补齐结果标注回 summary 对应项
+                    if rec.get('clean') and actions:
+                        for src_k in ('kline', 'money_flow', 'valuation_calc', 'sentiment_metrics'):
+                            if src_k in summary_by_source:
+                                ent = summary_by_source[src_k]
+                                note = '已通过盘后自动对账核验'
+                                ent['detail'] = f"{ent['detail']}；{note}" if ent.get('detail') else note
+                    logger.info(
+                        f"盘后自动对账完成 ({as_of_str}): clean={rec.get('clean')}, "
+                        f"耗时={rec.get('duration', 0):.1f}s"
+                    )
+                except Exception as e:
+                    logger.warning(f"盘后自动对账异常（不影响编排结果）: {e}")
 
-        # D01：作业记账收尾——逐源 PartitionResult 写 sync_partition + finish_job
-        # （§6.1：NOT_DUE 不算执行失败；execution_status 完整=0/失败=1/部分=3，
-        # CLI 退出码接线属 D05）
-        execution_status, data_readiness = self._derive_execution_status(summary)
-        result['execution_status'] = execution_status
-        result['data_readiness'] = data_readiness
-        if not dry_run:
-            self._account_job_finish(ctx, summary, execution_status, data_readiness,
-                                     result)
-            # 批次3（§5.1）：交接失败 → 退出码语义降为"失败"（重建范围已保留在报告中）
-            if result.get('handoff_failed'):
-                execution_status = '1'
-                result['execution_status'] = '1'
-
-        # F1（方案 V1.0 §F1）：数据新鲜度巡检挂载——编排末尾自动跑，红灯进
-        # result['freshness_red'] 并入汇总报告（不改变各源自身状态）
+        # F1（方案 V1.0 §F1）：数据新鲜度巡检挂载——在对账补齐后执行，红灯进
+        # result['freshness_red'] 并同步落入 finish_job 的 result_summary
         result['freshness_red'] = []
         if not dry_run and bool((self.config.get('review_sync', {}) or {})
                                 .get('freshness_check_enabled', True)):
@@ -318,8 +418,94 @@ class ReviewSyncOrchestrator:
             except Exception as e:
                 logger.warning(f"数据新鲜度巡检异常（不影响编排结果）: {e}")
 
+        result['success'] = any(e['status'] == '成功' for e in result['summary']) \
+            and not all(e['status'] in ('失败', '跳过') for e in result['summary'])
+        result['duration'] = (datetime.now(timezone.utc) - started).total_seconds()
+
+        # D01 + T-04：作业记账终态收尾（在自动对账与新鲜度巡检完成后落定）
+        execution_status, data_readiness = self._derive_execution_status(summary)
+        result['execution_status'] = execution_status
+        result['data_readiness'] = data_readiness
+        if not dry_run:
+            self._account_job_finish(ctx, summary, execution_status, data_readiness,
+                                     result)
+            # 批次3（§5.1）：交接失败 → 退出码语义降为"失败"（重建范围已保留在报告中）
+            if result.get('handoff_failed'):
+                execution_status = '1'
+                result['execution_status'] = '1'
+
         result['report_path'] = self._write_report(result, started)
         return result
+
+    def execute_catchup(
+        self, start_date: str, end_date: str, *,
+        include_weekly: str = 'auto', dry_run: bool = False,
+        include_kline: bool = True,
+    ) -> Dict[str, Any]:
+        """T-06 多日追赶会话编排：对非日期敏感全量/快照源去重，仅末日执行 1 次。
+
+        - 前序历史日（days[:-1]）：仅运行 DATE_SENSITIVE_CATCHUP_SOURCES（跳过 disclosure/
+          industry/macro/news 等全量快照源与 sentiment_metrics 重复重算）；
+        - 末日（days[-1]）：运行完整 DEFAULT_SOURCES（按需并入 WEEKLY_SOURCES）。
+        """
+        from .review_common import expand_trade_days
+        import os as _os
+        started = datetime.now(timezone.utc)
+        days = expand_trade_days(self.db, start_date, end_date)
+        if not days:
+            return {'success': False, 'days': [], 'results': {}, 'per_day': {},
+                    'errors': [f'区间 {start_date}~{end_date} 无交易日']}
+
+        results: Dict[str, Dict[str, Any]] = {}
+        # 末日自动判断周频覆盖（若区间跨越周频日或显式 include_weekly='on'/'always'）
+        weekly_wd = int((self.config.get('review_sync', {}) or {}).get('weekly_refresh_weekday', 6))
+        need_weekly = (
+            include_weekly in ('on', 'always')
+            or (include_weekly == 'auto' and any(
+                datetime.strptime(d, '%Y%m%d').weekday() == weekly_wd for d in days))
+        )
+        # T-09：统一会话 root_run_id 串联多日 sync_job
+        prev_root_env = _os.environ.get('STOCK_YUZH_ROOT_RUN_ID')
+        root_run_id = prev_root_env or new_id()
+        _os.environ['STOCK_YUZH_ROOT_RUN_ID'] = root_run_id
+        # 日K 仅首日以水位模式跑一次全区间追补（若 include_kline=True）
+        kline_done = False
+        try:
+            for idx, d in enumerate(days):
+                is_last = (idx == len(days) - 1)
+                if is_last:
+                    src_list = list(DEFAULT_SOURCES)
+                    if need_weekly:
+                        src_list += [s for s in WEEKLY_SOURCES if s not in src_list]
+                else:
+                    src_list = list(DATE_SENSITIVE_CATCHUP_SOURCES)
+                res = self.execute(
+                    sources=','.join(src_list),
+                    as_of=d,
+                    dry_run=dry_run,
+                    include_kline=(include_kline and not kline_done),
+                )
+                if include_kline and not kline_done:
+                    kline_done = True
+                results[d] = res
+        finally:
+            if prev_root_env is None:
+                _os.environ.pop('STOCK_YUZH_ROOT_RUN_ID', None)
+            else:
+                _os.environ['STOCK_YUZH_ROOT_RUN_ID'] = prev_root_env
+
+        statuses = [str(r.get('execution_status') or '1') for r in results.values()]
+        overall = '0' if all(s == '0' for s in statuses) else (
+            '1' if all(s == '1' for s in statuses) else '3')
+        return {
+            'success': overall in ('0', '3'),
+            'execution_status': overall,
+            'root_run_id': root_run_id,
+            'days': days,
+            'results': results,
+            'per_day': results,
+            'duration': round((datetime.now(timezone.utc) - started).total_seconds(), 1),
+        }
 
     # ---------- 波次执行 ----------
 
@@ -433,6 +619,9 @@ class ReviewSyncOrchestrator:
                                         'detail': kline_gate_detail}
                 ready = [s for s in pending_order if s in pending_set
                          and effective_deps(s) <= handled]
+                if self.parallel_enabled and len(ready) > 1:
+                    order_idx = {s: idx for idx, s in enumerate(pending_order)}
+                    ready.sort(key=lambda s: (_PARALLEL_PRIORITY.get(s, 100), order_idx[s]))
                 # 受槽位约束提交（提交数-完成数 ≤ workers）：保证提交序=执行序，
                 # 后续才就绪的高优任务（如公告完成后立即就绪的 ths_finance）不会被
                 # 早前批量提交的队列压到队尾
@@ -505,6 +694,7 @@ class ReviewSyncOrchestrator:
         from .overseas_kline_manager import OverseasKlineManager
         from .overseas_manager import OverseasManager
         from .sentiment_metrics_manager import SentimentMetricsManager
+        from .financial_version_manager import FinancialVersionManager
         from .ths_finance_manager import ThsFinanceManager
         from .ths_industry_l2_manager import ThsIndustryL2Manager
         from .unlock_manager import UnlockManager
@@ -523,12 +713,11 @@ class ReviewSyncOrchestrator:
             'announcement': lambda dry: _announcement_with_versions(cm, as_of, dry),
             'disclosure': lambda dry: DisclosureManager(cm).execute(dry_run=dry),
             'lhb': lambda dry: LhbManager(cm).execute(trade_date=as_of, dry_run=dry),
-            # §2.1：两融目标日由编排统一解析（self._margin_target），manager 内显式
-            # 日期直采不再回看偏移；缺省仍由 manager 按交易日历解析业务日
-            'margin': lambda dry: MarginManager(cm).execute(
-                trade_date=getattr(self, '_margin_target', None) or as_of,
-                dry_run=dry, explicit_date=bool(getattr(self, '_margin_target', None))),
+            # §2.1 + T-01：两融目标日由编排统一解析（self._margin_target）；当次日 >= 09:00 或
+            # 周末追赶时，若 as_of 已有至少一所到期，补采 as_of 两融（不遗漏沪市次日已发布数据）
+            'margin': lambda dry: self._run_margin_sync(dry, as_of),
             'ths_finance': lambda dry: ThsFinanceManager(cm).execute(as_of=as_of, dry_run=dry),
+            'gpcw_finance': lambda dry: _gpcw_finance_with_v13(cm, as_of, dry),
             'money_flow': lambda dry: MoneyFlowManager(cm).execute(trade_date=as_of, dry_run=dry),
             'valuation_calc': lambda dry: ValuationCalcManager(cm).execute(
                 trade_date=as_of, dry_run=dry),
@@ -555,6 +744,48 @@ class ReviewSyncOrchestrator:
 
     # ---------- 一键模式：内置日K ----------
 
+    def _run_margin_sync(self, dry_run: bool, as_of: str) -> Dict[str, Any]:
+        """T-01 两融双窗口调度：默认采 _margin_target（T-1）；当次日 >= 09:00 或周末追赶
+        且 as_of 至少一所已到发布窗口时，同时确认 prev 齐全并补采 as_of（沪市次日可落库、
+        深市未到期记 NOT_DUE，不再漏采 12-04 沪市）。"""
+        from .margin_manager import MarginManager
+        prev_target = getattr(self, '_margin_target', None) or as_of
+        explicit_flag = bool(getattr(self, '_margin_target', None))
+        mgr = MarginManager(self.config_manager)
+        if not getattr(self, '_margin_include_as_of', False) or prev_target == as_of:
+            return mgr.execute(trade_date=prev_target, dry_run=dry_run,
+                               explicit_date=explicit_flag)
+
+        # 检查 prev_target 是否沪深双所均已落库；缺任意一所则先补 prev_target
+        prev_res: Optional[Dict[str, Any]] = None
+        need_prev = True
+        try:
+            cnts = self.db.fetch_margin_row_counts_by_exchange(prev_target) or {}
+            if int(cnts.get('sse') or 0) > 0 and int(cnts.get('szse') or 0) > 0:
+                need_prev = False
+        except Exception:
+            need_prev = True
+        if need_prev:
+            prev_res = mgr.execute(trade_date=prev_target, dry_run=dry_run,
+                                   explicit_date=True)
+        as_of_res = mgr.execute(trade_date=as_of, dry_run=dry_run, explicit_date=True)
+        if prev_res is None:
+            return as_of_res
+        # 合并 prev_target 与 as_of 两次采集结果（以 as_of 的 sub_counts/not_due 为主）
+        merged = dict(as_of_res)
+        p_stats = prev_res.get('stats') or {}
+        a_stats = dict(as_of_res.get('stats') or {})
+        a_stats['rows'] = int(p_stats.get('rows') or 0) + int(a_stats.get('rows') or 0)
+        a_stats['prev_target'] = prev_target
+        a_stats['prev_rows'] = int(p_stats.get('rows') or 0)
+        merged['stats'] = a_stats
+        merged['errors'] = list(prev_res.get('errors') or []) + list(as_of_res.get('errors') or [])
+        merged['blocked'] = bool(prev_res.get('blocked') or as_of_res.get('blocked'))
+        merged['success'] = bool(as_of_res.get('success') or prev_res.get('success')) and not merged['blocked']
+        if as_of_res.get('partial') or prev_res.get('partial'):
+            merged['partial'] = True
+        return merged
+
     def _run_kline_sync(self, dry_run: bool,
                         trade_date: Optional[str] = None) -> Dict[str, Any]:
         """全市场日K增量（sync-review-all 内置）：缺省当日，指定 trade_date 时回补该
@@ -564,8 +795,13 @@ class ReviewSyncOrchestrator:
             return {'success': False, 'skipped_dry_run': True, 'stats': {'rows': 0},
                     'errors': [], 'blocked': False}
         from .sync_manager import SyncManager
+        # 日常一键模式（未显式指定历史 --as-of）走逐股高水位增量（自动跳过退市/北交老码、
+        # 自动追补落后多日缺口）；显式 --as-of 回补模式维持单日显式区间语义
+        use_watermark = not getattr(self, '_as_of_explicit', True)
         raw = SyncManager(self.config_manager).sync_kline_day(
-            init_mode=False, start_date=trade_date, end_date=trade_date,
+            init_mode=False,
+            start_date=None if use_watermark else trade_date,
+            end_date=None if use_watermark else trade_date,
             save_to_csv=True, save_to_db=True)
         stats = {'rows': int(raw.get('db_rows') or raw.get('records') or 0)}
         errors = list(raw.get('errors') or [])
@@ -619,15 +855,71 @@ class ReviewSyncOrchestrator:
                 dfs(n)
         return cycles
 
+    def _collect_runtime_lineage(self, ctx: RunContext) -> Dict[str, Any]:
+        """T-09：采样当前作业的代码/配置基线与会话级 root_run_id（失败兜底，不阻断采集）。"""
+        import hashlib
+        import json as _json
+        import os as _os
+        import subprocess as _sp
+
+        root_run_id = _os.environ.get('STOCK_YUZH_ROOT_RUN_ID') or ctx.job_id
+        try:
+            cfg_hash = hashlib.md5(
+                _json.dumps(self.config or {}, sort_keys=True, default=str).encode('utf-8')
+            ).hexdigest()[:12]
+        except Exception:
+            cfg_hash = None
+        git_commit = None
+        git_dirty = None
+        git_diff_stat = None
+        try:
+            repo_dir = str(Path(__file__).resolve().parents[3])
+            r_head = _sp.run(
+                ['git', 'rev-parse', '--short=12', 'HEAD'],
+                cwd=repo_dir, capture_output=True, text=True, timeout=2,
+            )
+            if r_head.returncode == 0:
+                git_commit = r_head.stdout.strip() or None
+            r_st = _sp.run(
+                ['git', 'status', '--porcelain'],
+                cwd=repo_dir, capture_output=True, text=True, timeout=2,
+            )
+            if r_st.returncode == 0:
+                changed = [ln for ln in r_st.stdout.splitlines() if ln.strip()]
+                git_dirty = bool(changed)
+                if changed:
+                    git_diff_stat = f'{len(changed)} files modified'
+        except Exception:
+            pass
+        return {
+            'root_run_id': root_run_id,
+            'config_hash': cfg_hash,
+            'git_commit': git_commit,
+            'git_dirty': git_dirty,
+            'git_diff_stat': git_diff_stat,
+        }
+
     def _account_job_start(self, ctx: RunContext, requested: List[str]) -> None:
         """创建 sync_job（RUNNING）。记账失败只告警，不影响采集主流程"""
         try:
             self.db.ensure_collection_tables()
             self.db.ensure_collection_retry_tables()
+            lineage = self._collect_runtime_lineage(ctx)
             with self.db.get_connection() as conn:
-                self.db.create_job_tx(
-                    conn, ctx.job_id, ctx.target_date, ctx.run_mode.value,
-                    cutoff_at=ctx.cutoff_at, requested_sources=requested)
+                try:
+                    self.db.create_job_tx(
+                        conn, ctx.job_id, ctx.target_date, ctx.run_mode.value,
+                        cutoff_at=ctx.cutoff_at, requested_sources=requested,
+                        config_hash=lineage.get('config_hash'),
+                        root_run_id=lineage.get('root_run_id'),
+                        git_commit=lineage.get('git_commit'),
+                        git_dirty=lineage.get('git_dirty'),
+                        git_diff_stat=lineage.get('git_diff_stat'))
+                except TypeError:
+                    # 兼容未接收新参数的旧单测桩
+                    self.db.create_job_tx(
+                        conn, ctx.job_id, ctx.target_date, ctx.run_mode.value,
+                        cutoff_at=ctx.cutoff_at, requested_sources=requested)
                 conn.commit()
         except Exception as e:
             logger.warning(f'采集作业记账启动失败（不影响采集）: {e}')
@@ -650,6 +942,8 @@ class ReviewSyncOrchestrator:
                 pr_status = PartitionStatus.FAILED
             elif status_raw == '待补':
                 pr_status = PartitionStatus.PARTIAL
+            elif e.get('not_due'):
+                pr_status = PartitionStatus.NOT_DUE
             else:  # 跳过
                 detail_l = e.get('detail') or ''
                 pr_status = PartitionStatus.BLOCKED if ('日K' in detail_l or '门控' in detail_l
@@ -660,9 +954,13 @@ class ReviewSyncOrchestrator:
                 effective += 1
             if pr_status in (PartitionStatus.FAILED, PartitionStatus.BLOCKED):
                 hard_bad += 1
-        # §6.1 退出码语义：完整执行 0（无失败且无部分）、失败 1（无完整成功源）、
+        # §6.1 退出码语义：完整执行 0（无失败且无部分）、失败 1（无完整成功源且无 NOT_DUE）、
         # 部分完成 3（有完整成功源但也存在失败/部分）
-        if effective == 0:
+        not_due_cnt = sum(1 for v in data_readiness.values()
+                          if v == PartitionStatus.NOT_DUE.value)
+        if effective == 0 and not (not_due_cnt > 0 and hard_bad == 0
+                                   and not any(v == PartitionStatus.PARTIAL.value
+                                               for v in data_readiness.values())):
             execution_status = '1'
         elif hard_bad or any(v == PartitionStatus.PARTIAL.value for v in data_readiness.values()):
             execution_status = '3'
@@ -721,9 +1019,36 @@ class ReviewSyncOrchestrator:
                             business_date=expected_date, job_id=ctx.job_id,
                             status=pr.status.value, source=pr.source,
                             revision_id=pr.revision_id, first_daily=True)
-                    # 批次3：同事务登记补采待办（待补/失败子项；跳过不登记）——
+                    # 批次3 + T-01：同事务登记补采待办（待补/失败子项；NOT_DUE 子项登记到点自动补采）
                     # §2.2 子项粒度待办键（margin 缺哪所补哪所、option 缺哪表补哪表）
-                    if e.get('status') in ('待补', '失败') and not ctx.dry_run:
+                    if e.get('not_due') and not ctx.dry_run:
+                        retry_at = now + timedelta(seconds=self.lag_retry_delay_seconds)
+                        due_iso = e.get('not_due_until')
+                        if due_iso:
+                            try:
+                                parsed_due = datetime.fromisoformat(str(due_iso))
+                                if parsed_due.tzinfo is None:
+                                    parsed_due = parsed_due.replace(tzinfo=timezone.utc)
+                                retry_at = parsed_due.astimezone(timezone.utc) + timedelta(minutes=5)
+                            except Exception:
+                                pass
+                        self.db.register_retry_tx(
+                            conn,
+                            dataset=e['source'],
+                            source=e['source'],
+                            target_date=expected_date or ctx.target_date,
+                            market=pr.market,
+                            partition_key=pr.partition_key,
+                            action='SOURCE_RETRY',
+                            reason='NOT_PUBLISHED_YET',
+                            missing_scope={'detail': e.get('detail'),
+                                           'not_due_until': due_iso,
+                                           'rows': 0},
+                            domain=domain_for_source(e['source']),
+                            retry_at=retry_at,
+                            parent_job_id=ctx.job_id,
+                            last_error=(e.get('detail') or '')[:500])
+                    elif e.get('status') in ('待补', '失败') and not ctx.dry_run:
                         # 结构化 kind 优先（限流方案 §1）；'风控' 子串仅迁移期回退
                         kind = e.get('blocked_kind')
                         is_blocked = bool(kind) or '风控' in (e.get('detail') or '')
@@ -808,11 +1133,28 @@ class ReviewSyncOrchestrator:
             return (se, exchange, sub)
 
         if name == 'margin' and ('szse_rows' in sc or 'sse_rows' in sc):
+            not_due = sc.get('not_due_exchanges') or {}
+            out_m = []
+            for ex_k, row_k, label in (('szse', 'szse_rows', '深市'), ('sse', 'sse_rows', '沪市')):
+                rows_n = int(sc.get(row_k) or 0)
+                if rows_n == 0 and ex_k in not_due:
+                    se = dict(e)
+                    se['rows'] = 0
+                    se['status'] = '跳过'
+                    se['not_due'] = True
+                    se['not_due_until'] = not_due[ex_k]
+                    se['detail'] = f'{label}两融尚未到发布窗口（预计 {not_due[ex_k]}）'
+                    out_m.append((se, ex_k, 'detail'))
+                else:
+                    out_m.append(_sub(rows_n, ex_k, 'detail',
+                                      f'{label}两融当日无数据（未发布或无记录）'))
+            return out_m
+        if name == 'etf_scale' and ('szse_rows' in sc or 'sse_rows' in sc):
             return [
-                _sub(int(sc.get('szse_rows') or 0), 'szse', 'detail',
-                     '深市两融当日无数据（未发布或无记录）'),
-                _sub(int(sc.get('sse_rows') or 0), 'sse', 'detail',
-                     '沪市两融当日无数据（未发布或无记录）'),
+                _sub(int(sc.get('sse_rows') or 0), 'sse', 'scale',
+                     '沪市 ETF 份额当日无数据或失败'),
+                _sub(int(sc.get('szse_rows') or 0), 'szse', 'scale',
+                     '深市 ETF 份额快照当日无数据或断连失败'),
             ]
         if name == 'option' and ('risk_rows' in sc or 'stats_rows' in sc):
             return [
@@ -892,7 +1234,15 @@ class ReviewSyncOrchestrator:
             entry['status'] = '待补'
             entry['detail'] = '; '.join(src_result.get('errors') or []) or '配置停用'
             return
-        if src_result.get('success'):
+        if src_result.get('not_due'):
+            entry['status'] = '跳过'
+            entry['not_due'] = True
+            entry['detail'] = '; '.join(src_result.get('errors') or []) or '尚未到发布窗口'
+            return
+        if src_result.get('partial'):
+            # T-02/T-03/T-04：部分完成状态独立保留已入库行数，不记为全败 0 行或假成功
+            entry['status'] = '待补'
+        elif src_result.get('success'):
             entry['status'] = '成功'
         elif src_result.get('errors'):
             entry['status'] = '失败'
@@ -902,10 +1252,10 @@ class ReviewSyncOrchestrator:
             entry['status'] = '失败' if failed_n else '待补'
         stats = src_result.get('stats') or {}
         entry['rows'] = stats.get('rows') or stats.get('records') or 0
-        # §2.2 按子项记账：margin 分沪深、option 分 risk/stats——子项行数与实际来源
-        # 随 entry 保留，供 _account_job_finish 展开为逐子项 PartitionResult
+        # §2.2 + T-04 按子项记账：margin 分沪深、etf_scale 分沪深、option 分 risk/stats
         sub_counts = {}
-        for k in ('szse_rows', 'sse_rows', 'risk_rows', 'stats_rows'):
+        for k in ('szse_rows', 'sse_rows', 'risk_rows', 'stats_rows',
+                  'not_due_exchanges', 'sse_max_date', 'szse_max_date'):
             if stats.get(k) is not None:
                 sub_counts[k] = stats[k]
         for k in ('szse_source', 'sse_source'):
@@ -914,25 +1264,29 @@ class ReviewSyncOrchestrator:
         if sub_counts:
             entry['sub_counts'] = sub_counts
 
-        # F2（数据采集链路风险修复方案 V1.0 §F2）："成功 ≠ 有当日数据"——源自报
-        # stats.data_date_max（本次入库最大数据日），落后于最近已收盘交易日（基准日，
-        # P-11 口径）则由"成功"降为"待补（数据日滞后 N 天）"。
-        # 开关 review_sync.data_date_check_enabled（默认 true）。覆盖源：index_valuation/
-        # adjust_factor/etf_scale/hkex_connect/option（其余源可渐进补 stats.data_date_max）。
+        # F2 + T-04：数据日校验对齐本次任务目标业务日 expected_date（历史回补 12-03 时
+        # 比对 20261203 而非全局最新 20261204，消除历史目标误判滞后）
         data_date_max = stats.get('data_date_max')
         if entry['status'] == '成功' and data_date_max:
             try:
                 if bool((self.config.get('review_sync', {}) or {})
                         .get('data_date_check_enabled', True)):
                     from .review_common import latest_closed_trade_date
-                    base_compact = latest_closed_trade_date(self.db).replace('-', '')
+                    src_name = entry.get('source') or ''
+                    exp_map = getattr(self, '_expected_dates_by_source', None) or {}
+                    target_compact = (
+                        exp_map.get(src_name)
+                        or getattr(self, '_current_as_of', None)
+                        or latest_closed_trade_date(self.db)
+                    )
+                    base_compact = str(target_compact).replace('-', '')
                     if str(data_date_max) < base_compact:
                         lag = (int(base_compact[:4]) - int(str(data_date_max)[:4])) * 371 \
                             + (int(base_compact[4:6]) - int(str(data_date_max)[4:6])) * 31 \
                             + (int(base_compact[6:8]) - int(str(data_date_max)[6:8]))
                         entry['status'] = '待补'
                         entry['detail'] = (f"数据日滞后：入库最大 {data_date_max} < "
-                                           f"基准交易日 {base_compact}（源成功但无当日数据）")
+                                           f"目标业务日 {base_compact}（源成功但无目标日数据）")
                         entry['data_lag_days'] = lag
             except Exception as e:
                 logger.warning(f"F2 数据日校验异常（按成功处理）: {e}")
@@ -965,6 +1319,13 @@ class ReviewSyncOrchestrator:
         for e in result['summary']:
             lines.append(f"| {e['label']} | {e['status']} | {e['rows']} | "
                          f"{e['duration']} | {e['detail'] or '-'} |")
+        if result.get('reconcile'):
+            rc = result['reconcile']
+            lines.append('')
+            lines.append(
+                f"- 盘后自动对账：{'✓ 清零' if rc.get('clean') else '⚠ 存在残余缺口'}"
+                f"（耗时 {rc.get('duration', 0)}s，报告 {rc.get('report_path') or '-'}）"
+            )
         if result.get('freshness_red'):
             lines.append('')
             lines.append(f"**数据新鲜度红灯（{len(result['freshness_red'])} 项）**："
@@ -974,5 +1335,8 @@ class ReviewSyncOrchestrator:
             lines.append('')
             for err in result['errors']:
                 lines.append(f"- 错误：{err}")
+        exec_status = str(result.get('execution_status') or '')
+        report_status = {'0': '完成', '3': '部分完成', '1': '失败'}.get(
+            exec_status, '完成' if result.get('success') else '失败')
         return write_review_report('每日复盘数据采集编排报告', 'review_orchestrator_report',
-                                   '完成', lines, result.get('duration'))
+                                   report_status, lines, result.get('duration'))

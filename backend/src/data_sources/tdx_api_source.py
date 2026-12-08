@@ -24,6 +24,19 @@ class TdxApiBusinessError(RuntimeError):
     """中间件业务层错误（code=-1）：调用方应视为瞬时故障，与"查询成功但结果为空"区分"""
 
 
+class _TransientTdxUpstreamError(RuntimeError):
+    """内部可重试异常：中间件返回 HTTP 200 + code=-1，但 message 为上游瞬时 5xx/超时"""
+
+
+# 中间件将同花顺/上游瞬时故障包装为 HTTP 200 + code=-1 时的关键字特征；
+# 仅此类瞬时故障触发自动退避重试，永久业务错（如僵尸码 total=0）不重试
+_TRANSIENT_BIZ_KEYWORDS = (
+    'http 502', 'http 503', 'http 504',
+    'bad gateway', 'service unavailable', 'gateway timeout',
+    'timeout', 'timed out', 'eof', 'connection reset', 'broken pipe',
+)
+
+
 class TdxApiUnavailableError(RuntimeError):
     """tdx-api 中间件不可用（F8，数据采集链路风险修复方案 V1.0）：
     连接失败/重试耗尽/HTTP 5xx/业务错误码 code=-1 统一上抛，
@@ -139,7 +152,12 @@ class TdxApiSource(DataSourceBase):
                 proxies={'http': None, 'https': None} if self._bypass_proxy else None
             )
             resp.raise_for_status()
-            return resp.json()
+            payload = resp.json()
+            if isinstance(payload, dict) and payload.get('code') not in (0, None):
+                msg = str(payload.get('message') or '')
+                if any(kw in msg.lower() for kw in _TRANSIENT_BIZ_KEYWORDS):
+                    raise _TransientTdxUpstreamError(msg)
+            return payload
 
         def _on_error(attempt, e):
             logger.warning(f"Tdx API请求失败(第{attempt}次): {url} params={params} error={e}")
@@ -152,6 +170,12 @@ class TdxApiSource(DataSourceBase):
                 backoff=lambda attempt: min(2 ** attempt, 8),
                 on_error=_on_error
             )
+        except _TransientTdxUpstreamError as e:
+            logger.warning(f"Tdx API上游瞬时错误重试耗尽: {url} params={params} message={e}")
+            if not allow_empty and _tdx_strict_mode():
+                # 仍归为 biz 类别：本地中间件可达，避免上游 THS 502 误触发本地熔断（F5）
+                raise TdxApiUnavailableError(f'{url} 业务错误: {e}', err_type='biz') from e
+            return None
         except Exception as e:
             last_error = f'{type(e).__name__}: {e}'
             logger.error(f"Tdx API重试耗尽: {url} params={params} error={e}")

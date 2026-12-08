@@ -264,3 +264,32 @@ def test_backfill_requires_both_dates(monkeypatch):
         mgr.execute(start_date='20260101')
     with pytest.raises(ValueError):
         mgr.execute(end_date='20260101')
+
+
+def test_compute_prefers_raw_close_with_fallback_to_close():
+    """总市值价格口径：raw_close 有效(>0)优先取 raw_close，缺失/<=0 时回退前复权 close"""
+    mgr = make_manager()
+    snapshot = [
+        # 历史除权日：前复权 close=8.0，当日真实不复权 raw_close=16.0
+        {'ts_code': 'sz.000001', 'trade_date': '20250601', 'stock_code': '000001',
+         'close': 8.0, 'raw_close': 16.0, 'total_share': 100.0, 'amount': 1e6},
+        # 老行缺 raw_close：回退 close=20.0
+        {'ts_code': 'sh.600000', 'trade_date': '20250601', 'stock_code': '600000',
+         'close': 20.0, 'raw_close': None, 'total_share': 50.0, 'amount': 1e6},
+        # raw_close <= 0 异常值：回退 close=10.0
+        {'ts_code': 'sz.300001', 'trade_date': '20250601', 'stock_code': '300001',
+         'close': 10.0, 'raw_close': 0.0, 'total_share': 30.0, 'amount': 1e6},
+    ]
+    reports = [
+        {'ts_code': 'sz.000001', 'stat_date': '20241231', 'net_profit': 160.0, 'net_assets': 400.0},
+    ]
+    rows = mgr.compute(snapshot, reports, {})
+    by_code = {r['ts_code']: r for r in rows}
+
+    # 16.0 * 100 = 1600 (而非前复权 8.0 * 100 = 800)
+    assert by_code['sz.000001']['total_mv'] == pytest.approx(1600.0)
+    assert by_code['sz.000001']['pe_ttm'] == pytest.approx(10.0)
+    assert by_code['sz.000001']['pb'] == pytest.approx(4.0)
+    # 缺失/<=0 均优雅回退 close
+    assert by_code['sh.600000']['total_mv'] == pytest.approx(1000.0)
+    assert by_code['sz.300001']['total_mv'] == pytest.approx(300.0)

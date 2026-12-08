@@ -13,16 +13,11 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 GOLDEN_NOTE = FIXTURES / "golden_20260923_note.md"
 GOLDEN_CSV = FIXTURES / "golden_20260923.csv"
 
-_SCRIPT = Path.home() / ".workbuddy" / "skills" / "stock-analysis-chain" / \
-    "scripts" / "check_digest_numbers.py"
+from src.review import check_digest as cdn
 
 pytestmark = pytest.mark.skipif(
-    not (GOLDEN_NOTE.exists() and GOLDEN_CSV.exists() and _SCRIPT.exists()),
-    reason="golden fixture 或校验脚本缺失")
-
-if _SCRIPT.exists():
-    sys.path.insert(0, str(_SCRIPT.parent))
-    import check_digest_numbers as cdn  # noqa: E402
+    not (GOLDEN_NOTE.exists() and GOLDEN_CSV.exists()),
+    reason="golden fixture 缺失")
 
 
 class TestGoldenStructure:

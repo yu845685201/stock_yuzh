@@ -130,8 +130,10 @@ class StockListManager:
         self.tdx = TdxApiSource(self.config.get('data_sources.tdx_api', {}))
         self.logger = logging.getLogger(__name__)
         self.absence_path = TMP_DIR / 'stock_list_absence.json'
+        self.backfill_cooldown_path = TMP_DIR / 'stock_list_backfill_cooldown.json'
         self.delist_absent_days = int(self.config.get('sync.stock_list_delist_absent_days', 5))
         self.delist_stale_kline_days = int(self.config.get('sync.stock_list_delist_stale_days', 90))
+        self.backfill_cooldown_days = int(self.config.get('sync.stock_list_backfill_cooldown_days', 30))
 
     # ---------- 快照与存量 ----------
 
@@ -170,6 +172,35 @@ class StockListManager:
         tmp = self.absence_path.with_suffix('.tmp')
         tmp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
         tmp.replace(self.absence_path)
+
+    def _load_backfill_cooldown(self) -> Dict[str, str]:
+        """T-06：无日K未上市股 list_date 回填负缓存（ts_code -> YYYYMMDD 探测日）。"""
+        p = getattr(self, 'backfill_cooldown_path', TMP_DIR / 'stock_list_backfill_cooldown.json')
+        if p.exists():
+            try:
+                data = json.loads(p.read_text(encoding='utf-8'))
+                if isinstance(data, dict):
+                    return {str(k): str(v) for k, v in data.items()}
+            except Exception:
+                pass
+        return {}
+
+    def _save_backfill_cooldown(self, data: Dict[str, str]) -> None:
+        p = getattr(self, 'backfill_cooldown_path', TMP_DIR / 'stock_list_backfill_cooldown.json')
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix('.tmp')
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        tmp.replace(p)
+
+    def _in_backfill_cooldown(self, ts_code: str, cooldown: Dict[str, str], today: date) -> bool:
+        d_str = cooldown.get(ts_code)
+        if not d_str or len(d_str) != 8:
+            return False
+        try:
+            d0 = date(int(d_str[:4]), int(d_str[4:6]), int(d_str[6:8]))
+            return (today - d0).days < int(getattr(self, 'backfill_cooldown_days', 30))
+        except Exception:
+            return False
 
     # ---------- 主流程 ----------
 
@@ -247,9 +278,14 @@ class StockListManager:
             else:
                 kept_suspect.append(ts)
 
-        # list_date 缺失回填（仅 NULL 行，快照在市的才补，避免退市股逐只拉K线）
-        backfill = [ts for ts, db in db_stocks.items()
-                    if ts in snap_by_ts and db.get('list_status') == 'L' and not db.get('list_date')]
+        # list_date 缺失回填（仅 NULL 行，快照在市的才补；T-06 过滤 30 天内连续无日K负缓存）
+        cooldown = self._load_backfill_cooldown()
+        raw_backfill = [ts for ts, db in db_stocks.items()
+                        if ts in snap_by_ts and db.get('list_status') == 'L' and not db.get('list_date')]
+        backfill = [ts for ts in raw_backfill if not self._in_backfill_cooldown(ts, cooldown, today)]
+        backfill_skipped_cooldown = len(raw_backfill) - len(backfill)
+        if backfill_skipped_cooldown:
+            self.logger.info(f"list_date 回填命中负缓存跳过 {backfill_skipped_cooldown} 只（{self.backfill_cooldown_days} 天冷却）")
 
         report = {
             'snapshot': len(snapshot), 'db_stocks': len(db_stocks),
@@ -259,12 +295,13 @@ class StockListManager:
             'absent_watch': sorted(counted.items(), key=lambda x: -x[1])[:50],
             'kept_suspect': kept_suspect,
             'list_date_backfill': backfill,
+            'list_date_backfill_skipped_cooldown': backfill_skipped_cooldown,
             'apply': apply,
             '_snapshot_rows': snapshot,  # 供调用方（sync_stocks）取快照明细
         }
 
         if apply:
-            self._apply(new_stocks, renamed, delisted, backfill, snap_by_ts)
+            self._apply(new_stocks, renamed, delisted, backfill, snap_by_ts, cooldown=cooldown)
         self._save_absence(absence_counts)
 
         report_path = self._write_report(report)
@@ -272,8 +309,12 @@ class StockListManager:
         report['duration'] = round(time.time() - started, 1)
         return report
 
-    def _apply(self, new_stocks, renamed, delisted, backfill, snap_by_ts) -> None:
+    def _apply(self, new_stocks, renamed, delisted, backfill, snap_by_ts,
+               cooldown: Optional[Dict[str, str]] = None) -> None:
         # 新股：逐只拉日K推导 list_date（数量少）
+        today_ymd = datetime.now().strftime('%Y%m%d')
+        cd = dict(cooldown or {})
+        cd_dirty = False
         with self.db.get_connection() as conn:
             with conn.cursor() as cur:
                 for s in new_stocks:
@@ -282,6 +323,8 @@ class StockListManager:
                                           span['first'] if span else None)
                     if row['list_date'] is None:
                         self.logger.warning(f"{s['ts_code']} 无日K，list_date 留空")
+                        cd[s['ts_code']] = today_ymd
+                        cd_dirty = True
                     cur.execute(_INSERT_SQL, row)
                     time.sleep(0.1)
                 for ts, _from, _to in renamed:
@@ -299,8 +342,19 @@ class StockListManager:
                         cur.execute(
                             "UPDATE base_stock_info SET list_date = %s WHERE ts_code = %s AND list_date IS NULL",
                             (span['first'], ts))
+                        if ts in cd:
+                            cd.pop(ts, None)
+                            cd_dirty = True
+                    else:
+                        cd[ts] = today_ymd
+                        cd_dirty = True
                     time.sleep(0.1)
             conn.commit()
+        if cd_dirty:
+            try:
+                self._save_backfill_cooldown(cd)
+            except Exception as e:
+                self.logger.warning(f"list_date 负缓存写入失败: {e}")
         self.logger.info(
             f"落库完成：新股 {len(new_stocks)}，改名 {len(renamed)}，退市 {len(delisted)}，"
             f"list_date 回填 {len(backfill)}")

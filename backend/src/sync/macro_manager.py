@@ -76,11 +76,32 @@ class MacroManager:
                 latest = max(r['trade_date'] for r in rows)
                 if not dry_run:
                     self.db.upsert_macro_indicators(self._to_rows(code, rows))
+                # T-07：按指标频度标定陈旧告警（日频 >7 天 / 月频 >90 天），消除静默滞后
+                freq = INDICATOR_META.get(code, ('', '', '月'))[2]
+                stale = False
+                try:
+                    dt_l = datetime.strptime(str(latest)[:8], '%Y%m%d').date()
+                    lag_d = (datetime.now().date() - dt_l).days
+                    stale = lag_d > (7 if freq == '日' else 90)
+                except Exception:
+                    stale = False
                 # 行数报「拉取处理行数」——execute_batch 的 rowcount 只反映末条
                 # 语句（ON CONFLICT 语义），不可作入库量（以查库为准）
                 stats[code] = {'status': 'ok', 'rows': len(rows),
-                               'latest_date': latest, 'error': None}
+                               'latest_date': latest, 'stale': stale, 'error': None}
             ok = [c for c in codes if stats[c]['status'] == 'ok']
+            stale_list = [f"{c}({stats[c].get('latest_date')})"
+                          for c in ok if stats[c].get('stale')]
+            if stale_list:
+                stats['stale_indicators'] = stale_list
+                logger.warning('宏观指标存在陈旧项: %s', ', '.join(stale_list))
+            stats['rows'] = sum(
+                int(stats[c].get('rows') or 0)
+                for c in codes if isinstance(stats.get(c), dict) and stats[c].get('status') == 'ok'
+            )
+            latest_dates = [stats[c]['latest_date'] for c in ok if stats[c].get('latest_date')]
+            if latest_dates:
+                stats['data_date_max'] = max(latest_dates)
             result['success'] = bool(ok)
             if not ok:
                 result['errors'].append('全部指标无数据或失败（见 stats）')
@@ -162,7 +183,8 @@ class MacroManager:
             name, unit, freq = INDICATOR_META.get(eff_code, (eff_code, '', ''))
             out.append({'trade_date': r['trade_date'], 'indicator_code': eff_code,
                         'value': r['value'], 'unit': unit or None,
-                        'period': freq or None, 'source': 'eastmoney/jin10'})
+                        'period': freq or None,
+                        'source': r.get('source') or 'eastmoney/jin10'})
         return out
 
     def _write_report(self, result: Dict[str, Any]) -> Optional[str]:

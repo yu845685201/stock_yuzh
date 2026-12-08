@@ -38,6 +38,11 @@ def build(env: Dict[str, Any], sentiment: Dict[str, Any],
     else:
         blocks.append({'type': 'note', 'text': '⏳ 待补：指数行情（trade_index_info 为空或未跑 sync-index-kline）'})
 
+    # 上证指数拆分前后专项对比卡（含科创 000001 vs 剔科创 990001，路线 B 沪主板流通市值）
+    sse_split = data.get('sse_split')
+    if sse_split:
+        blocks.extend(_sse_split_blocks(sse_split))
+
     # 两市成交额
     turnover = data.get('turnover') or {}
     if turnover:
@@ -90,14 +95,15 @@ def build(env: Dict[str, Any], sentiment: Dict[str, Any],
                            'text': f"⏳ 待补：两融数据（{margin.get('reason', '表空')}）"})
 
     # 涨停/跌停对比（复用情绪维度重算结果，口径同链模块）
-    if sentiment.get('available', True):
-        m = sentiment['data']
-        # 量价四象限（双锚，P1）
+    m = (sentiment.get('data') or {}) if (sentiment and sentiment.get('available', True)) else {}
+    # 量价四象限（三锚/双锚，P1）
     vp = (volume_price or {})
     if vp.get('available'):
-        anchors = (vp.get('data') or {}).get('anchors') or []
+        vp_data = vp.get('data') or {}
+        anchors = vp_data.get('anchors') or []
         if anchors:
-            blocks.append({'type': 'heading', 'level': 3, 'text': '量价状态（四象限，双锚）'})
+            anchor_label = '三锚' if len(anchors) >= 3 else '双锚'
+            blocks.append({'type': 'heading', 'level': 3, 'text': f'量价状态（四象限，{anchor_label}）'})
             blocks.append({'type': 'table',
                            'headers': ['锚', '成交额(亿)', 'vs 5日均额', '当日%', '量能档', '四象限判定', '5日均额趋势'],
                            'rows': [[a['name'], f"{a['amount_yi']:,.0f}",
@@ -105,10 +111,13 @@ def build(env: Dict[str, Any], sentiment: Dict[str, Any],
                                      f"{a['chg']:+.2f}", a.get('volume_state') or '—',
                                      f"{a.get('quad') or '—'}（{a.get('verdict') or '—'}）",
                                      a.get('trend_5d') or '—'] for a in anchors]})
+            if vp_data.get('sse_vp_divergence'):
+                blocks.append({'type': 'para',
+                               'text': f"⚠ {vp_data['sse_vp_divergence']}"})
             blocks.append({'type': 'note',
                            'text': '口径：成交额比值 r5 分档（放量≥1.1/缩量≤0.9）×当日涨跌（±0.3% 算平）→'
                                    '放量涨=健康 / 缩量涨=背离 / 放量跌=恐慌 / 缩量跌=阴跌；'
-                                   '双锚独立判定，矛盾时点名分歧；阈值判据初版待校准'})
+                                   '各锚独立判定，上证原指与上证剔科创矛盾时点名沪市内部量价分歧'})
 
     # 市场级资金锚（P3 + P1-6 质量标签：实测/代理/停旧值 + 综合置信度）
     ca = (capital_anchors or {})
@@ -384,6 +393,106 @@ def _snapshot_stale_days(snap_date: Any, as_of: Any) -> Optional[int]:
     if d_snap is None or d_asof is None:
         return None
     return (d_asof - d_snap).days
+
+
+def _sse_split_blocks(sse_split: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """上证指数拆分前后对比专卡（含科创 000001 vs 剔科创 990001，路线 B 沪主板流通市值）。"""
+    blocks: List[Dict[str, Any]] = [
+        {'type': 'heading', 'level': 3, 'text': '上证指数拆分对比（含科创 vs 剔科创）'},
+    ]
+    if not sse_split.get('available'):
+        blocks.append({
+            'type': 'note',
+            'text': f"⏳ 待核：{sse_split.get('reason') or '上证指数或上证剔科创当日行情未就位'}",
+        })
+        return blocks
+
+    raw = sse_split.get('raw') or {}
+    st = sse_split.get('stripped') or {}
+    diff = sse_split.get('diff') or {}
+
+    def _fmt_pct(v, nd=2):
+        return f'{float(v):+.{nd}f}%' if v is not None else '—'
+
+    def _fmt_pp(v, nd=2):
+        return f'{float(v):+.{nd}f}pp' if v is not None else '—'
+
+    def _fmt_amt(item):
+        a = item.get('amount_yi')
+        if a is None:
+            return '—'
+        d = item.get('amount_delta_pct')
+        return f'{float(a):,.0f} 亿' + (f'（{float(d):+.1f}%）' if d is not None else '')
+
+    def _fmt_breadth(item):
+        u, d, r = item.get('breadth_up'), item.get('breadth_down'), item.get('up_ratio')
+        if u is None or d is None:
+            return '—'
+        return f'{u} / {d}（上涨 {r:.1f}%）' if r is not None else f'{u} / {d}'
+
+    def _fmt_ret_pair(item):
+        r5, r20 = item.get('ret_5d'), item.get('ret_20d')
+        if r5 is None and r20 is None:
+            return '—'
+        return f'{_fmt_pct(r5)} / {_fmt_pct(r20)}'
+
+    star_amt_txt = '—'
+    if diff.get('star_amount_yi') is not None:
+        sh_txt = (f"（占沪市 {diff['star_amount_share_pct']:.1f}%）"
+                  if diff.get('star_amount_share_pct') is not None else '')
+        star_amt_txt = f"科创分流 {diff['star_amount_yi']:,.0f} 亿{sh_txt}"
+
+    pt_gap_txt = (f"{diff['point_gap']:+.2f} 点（2020-07-21 同基点 3320.89 起累计）"
+                  if diff.get('point_gap') is not None else '—')
+
+    rows = [
+        ['当日涨跌幅', _fmt_pct(raw.get('change_rate')), _fmt_pct(st.get('change_rate')),
+         f"{_fmt_pp(diff.get('change_rate_pp'))}（{sse_split.get('regime') or '—'}）"],
+        ['开盘跳空缺口', _fmt_pct(raw.get('open_gap')), _fmt_pct(st.get('open_gap')),
+         _fmt_pp(diff.get('open_gap_pp'))],
+        ['收盘点位',
+         f"{raw['close']:.2f}" if raw.get('close') is not None else '—',
+         f"{st['close']:.2f}" if st.get('close') is not None else '—',
+         pt_gap_txt],
+        ['5日 / 20日累计', _fmt_ret_pair(raw), _fmt_ret_pair(st),
+         f"{_fmt_pp(diff.get('ret_5d_pp'))} / {_fmt_pp(diff.get('ret_20d_pp'))}"],
+        ['60日位置百分位',
+         f"{raw['position_pct']:.1f}%" if raw.get('position_pct') is not None else '—',
+         f"{st['position_pct']:.1f}%" if st.get('position_pct') is not None else '—',
+         _fmt_pp(diff.get('position_pp'), 1)],
+        ['成交额（较昨）', _fmt_amt(raw), _fmt_amt(st), star_amt_txt],
+        ['板内涨/跌家数', _fmt_breadth(raw), _fmt_breadth(st),
+         _fmt_pp(diff.get('up_ratio_pp'), 1)],
+    ]
+    blocks.append({
+        'type': 'table',
+        'headers': ['对比维度', f"拆分前：{raw.get('name', '上证指数')}({raw.get('code', '000001')})",
+                    f"拆分后：{st.get('name', '上证剔科创')}({st.get('code', '990001')})", '差值（前−后）/ 解读'],
+        'rows': rows,
+    })
+
+    verdict = sse_split.get('verdict')
+    if verdict:
+        blocks.append({'type': 'para', 'text': f"复盘判读【{sse_split.get('regime', '—')}】：{verdict}"})
+    if sse_split.get('position_note'):
+        blocks.append({'type': 'para', 'text': f"⚠ {sse_split['position_note']}"})
+
+    # 路线 B 白盒权重贡献 Top3 拉动 / 拖累
+    contrib = sse_split.get('contributions') or {}
+    pos = contrib.get('top_positive') or []
+    neg = contrib.get('top_negative') or []
+    if pos or neg:
+        pos_s = '、'.join(f"{r['name']}({r['change_rate']:+.2f}%, 贡献{r['contrib_pp']:+.3f}pp)" for r in pos) or '无'
+        neg_s = '、'.join(f"{r['name']}({r['change_rate']:+.2f}%, 贡献{r['contrib_pp']:+.3f}pp)" for r in neg) or '无'
+        blocks.append({'type': 'para', 'text': f"沪主板权重归因：正向拉动 {pos_s}｜负向拖累 {neg_s}"})
+
+    blocks.append({
+        'type': 'note',
+        'text': '口径：上证剔科创（sh.990001）按路线 B 由沪市主板（600/601/603/605，含退市历史、剔 ST、'
+                '对齐官方新股入指缓冲期）以真实不复权流通市值派许链式正向合成，2020-07-21 锚定 3320.89 点，'
+                '严格同日对齐门控；与原上证指数（总股本含科创）并行对照，剥离科创高波动扰动',
+    })
+    return blocks
 
 
 def _news_blocks(news: Dict[str, Any] = None) -> List[Dict[str, Any]]:

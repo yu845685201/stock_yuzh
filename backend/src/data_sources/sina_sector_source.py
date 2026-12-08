@@ -20,12 +20,18 @@
 import json
 import logging
 import re
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
 from .http_collector_base import HttpCollectorBase, ReviewBlockedError
 
 logger = logging.getLogger(__name__)
+
+# T-06：进程内共享 vip.stock.finance.sina.com.cn 节拍锁——防止 concept 与 industry 并发
+# 撞上新浪同域限流触发空页/456 软封禁
+_SINA_VIP_LOCK = threading.Lock()
+_SINA_VIP_LAST_TS: float = 0.0
 
 INDUSTRY_LIST_URL = 'http://vip.stock.finance.sina.com.cn/q/view/newSinaHy.php'
 CONCEPT_LIST_URL = 'http://vip.stock.finance.sina.com.cn/q/view/newFLJK.php?param=class'
@@ -58,6 +64,17 @@ class SinaSectorSource(HttpCollectorBase):
             referer=SINA_REFERER,
             blocked_error_class=SinaSectorBlockedError,
         )
+
+    def _pace(self) -> None:
+        """T-06：vip.stock.finance.sina.com.cn 进程级共享节拍（覆盖实例级节拍）。"""
+        global _SINA_VIP_LAST_TS
+        with _SINA_VIP_LOCK:
+            now = time.monotonic()
+            wait = self.request_interval - (now - _SINA_VIP_LAST_TS)
+            if wait > 0:
+                time.sleep(wait)
+            _SINA_VIP_LAST_TS = time.monotonic()
+            self._last_request_ts = _SINA_VIP_LAST_TS
 
     # ---------- 清单 ----------
 

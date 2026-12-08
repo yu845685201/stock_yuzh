@@ -7,15 +7,22 @@
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from ..config.config_manager import ConfigManager
 from ..data_sources.sina_source import SinaSource
 from ..database.connection import DatabaseConnection
-from .review_common import write_review_report
+from .review_common import latest_closed_trade_date, write_review_report
 
 logger = logging.getLogger(__name__)
+
+
+def _norm_ymd(val: Optional[str]) -> Optional[str]:
+    if not val:
+        return None
+    s = str(val).strip().replace('-', '').replace('/', '')[:8]
+    return s if (len(s) == 8 and s.isdigit()) else None
 
 
 class OverseasManager:
@@ -31,11 +38,20 @@ class OverseasManager:
         self.markets: List[Dict[str, str]] = list(review.get('sina_markets', []) or [])
 
     def execute(self, trade_date: Optional[str] = None, dry_run: bool = False) -> Dict[str, Any]:
-        """执行采集（trade_date 为 A 股交易日 yyyyMMdd，作为落库键）"""
+        """执行采集（T-08：优先按标的实际市场报价日期 quote_date 落库，避免周末把周五收盘打上
+        周日日历日；无报价日时回退 trade_date / 最近已收盘交易日，同时写入 observed_at）。"""
         started = datetime.now()
-        trade_date = trade_date or datetime.now().strftime('%Y%m%d')
+        observed_at = datetime.now(timezone.utc)
+        if trade_date:
+            fallback_date = _norm_ymd(trade_date) or datetime.now().strftime('%Y%m%d')
+        else:
+            try:
+                fallback_date = _norm_ymd(latest_closed_trade_date(self.db)) or datetime.now().strftime('%Y%m%d')
+            except Exception:
+                fallback_date = datetime.now().strftime('%Y%m%d')
+        today_ymd = datetime.now().strftime('%Y%m%d')
         stats: Dict[str, Any] = {
-            'trade_date': trade_date, 'markets_total': len(self.markets),
+            'trade_date': fallback_date, 'markets_total': len(self.markets),
             'markets_ok': 0, 'rows': 0, 'missing': [],
         }
         result: Dict[str, Any] = {'success': False, 'stats': stats, 'errors': [], 'blocked': False}
@@ -49,23 +65,29 @@ class OverseasManager:
                 if q.get('close') is None:
                     stats['missing'].append(q['market_code'])
                     continue
+                q_ymd = _norm_ymd(q.get('quote_date'))
+                # 市场真实报价日优先（不大于今日），无报价日回退 fallback_date
+                row_date = q_ymd if (q_ymd and q_ymd <= today_ymd) else fallback_date
                 change_pct = q.get('change_pct')
                 # hf_ 外盘期货（T20）：快照无昨结/昨收字段，change_pct 用本地昨收自算；
                 # 首条入库无昨收 → 如实留空（数据真实性原则）
                 if change_pct is None and q['market_code'].startswith('hf_'):
-                    prev = self._fetch_prev_close(q['market_code'], trade_date)
+                    prev = self._fetch_prev_close(q['market_code'], row_date)
                     if prev:
                         change_pct = round((float(q['close']) - prev) / prev * 100, 4)
                         stats.setdefault('self_calc_pct', []).append(q['market_code'])
                 rows.append({
-                    'trade_date': trade_date,
+                    'trade_date': row_date,
                     'market_code': q['market_code'],
                     'market_name': q.get('market_name'),
                     'close': q.get('close'),
                     'change_pct': change_pct,
+                    'observed_at': observed_at,
                 })
             stats['rows'] = len(rows)
             stats['markets_ok'] = len(rows)
+            if rows:
+                stats['data_date_max'] = max(r['trade_date'] for r in rows)
             if not dry_run and rows:
                 self.db.upsert_overseas_markets(rows)
             result['success'] = len(rows) > 0

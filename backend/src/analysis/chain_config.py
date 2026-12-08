@@ -34,6 +34,8 @@ class ChainConfig:
     description: str = ""
     #: 分析窗口：锚定日往前加载多久的日 K 线。默认 1 年（见 lookback.py）
     lookback: Lookback = field(default_factory=Lookback.default)
+    #: 链级前置数据处理节点（在加载全市场逐股日 K 之前执行一次，如衍生指数合成写库）
+    pre_nodes: List[ModuleSpec] = field(default_factory=list)
     modules: List[ModuleSpec] = field(default_factory=list)
     #: 数据域（整合方案 §1.3）：a_share（默认） / overseas_indices / overseas_stocks
     domain: str = "a_share"
@@ -107,6 +109,27 @@ def load_chain(name: str, chains_dir: Path = CHAINS_DIR) -> ChainConfig:
             f"（可用: a_share / overseas_indices / overseas_stocks）"
         )
 
+    pre_nodes = raw.get("pre_nodes")
+    if pre_nodes is not None:
+        if not isinstance(pre_nodes, list):
+            raise ValueError(f"链配置 {path} 的 pre_nodes 必须是列表")
+        for idx, item in enumerate(pre_nodes):
+            if isinstance(item, str):
+                chain.pre_nodes.append(ModuleSpec(name_en=item))
+                continue
+            if not isinstance(item, dict) or "name" not in item:
+                raise ValueError(
+                    f"链配置 {path} 第 {idx + 1} 个前置节点条目格式非法: {item!r}"
+                )
+            params = item.get("params") or {}
+            if not isinstance(params, dict):
+                raise ValueError(
+                    f"链配置 {path} 前置节点 {item['name']} 的 params 必须是映射"
+                )
+            chain.pre_nodes.append(
+                ModuleSpec(name_en=str(item["name"]), params=dict(params))
+            )
+
     modules = raw.get("modules")
     if not isinstance(modules, list) or not modules:
         raise ValueError(f"链配置 {path} 的 modules 必须是非空列表")
@@ -135,8 +158,21 @@ def parse_modules_option(option: str) -> List[ModuleSpec]:
 
 
 def _validate(chain: ChainConfig, chains_dir: Path) -> None:
-    """启动即校验：链名/模块名/参数非法一律报错退出，不静默跳过（§3.4）。"""
+    """启动即校验：链名/前置节点/模块名/参数非法一律报错退出，不静默跳过（§3.4）。"""
     from .module_registry import build, load_registry
+    from .pre_node_registry import PRE_NODE_REGISTRY, build_pre_node
+
+    seen_pre = set()
+    for spec in chain.pre_nodes:
+        if spec.name_en in seen_pre:
+            raise ValueError(f"链 {chain.chain} 中前置节点 {spec.name_en} 重复配置")
+        seen_pre.add(spec.name_en)
+        if spec.name_en not in PRE_NODE_REGISTRY:
+            available = ", ".join(sorted(PRE_NODE_REGISTRY)) or "（无）"
+            raise ValueError(
+                f"链 {chain.chain} 引用了未知前置节点: {spec.name_en}；可用前置节点: {available}"
+            )
+        build_pre_node(spec.name_en, spec.params)
 
     registry = load_registry()
     seen = set()

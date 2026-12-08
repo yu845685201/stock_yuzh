@@ -30,6 +30,7 @@
 import fcntl
 import os
 import sys
+from typing import Optional
 
 import click
 
@@ -142,6 +143,40 @@ def sync_review_all(ctx, sources, as_of, skip_kline, dry_run):
                        f"{e['duration']}s）{(' ' + e['detail']) if e['detail'] else ''}")
     if result.get('report_path'):
         click.echo(f"  - 汇总报告: {result['report_path']}")
+    code = orchestrator_exit_code(result)
+    click.echo(f"  - 退出码: {code}")
+    sys.exit(code)
+
+
+@click.command('sync-review-catchup')
+@click.option('--start', 'start_date', required=True, help='追赶起始交易日 yyyyMMdd')
+@click.option('--end', 'end_date', required=True, help='追赶结束交易日 yyyyMMdd')
+@click.option('--include-weekly', default='auto',
+              type=click.Choice(['auto', 'always', 'never']),
+              help='末日是否并入周频源（auto=仅周日/默认，always=强制，never=跳过）')
+@click.option('--skip-kline', is_flag=True, default=False,
+              help='日K已单独跑过时跳过内置日K同步')
+@click.option('--dry-run', is_flag=True, default=False, help='试运行：仅打印执行计划')
+@click.pass_context
+def sync_review_catchup(ctx, start_date, end_date, include_weekly, skip_kline, dry_run):
+    """多日追赶会话（T-06）：非日期敏感全量/快照源自动去重，仅末日执行 1 次"""
+    from src.sync.review_sync_orchestrator import ReviewSyncOrchestrator
+    try:
+        orchestrator = ReviewSyncOrchestrator(ctx.obj['config_manager'])
+        click.echo(f"开始多日追赶会话（{start_date}~{end_date}, weekly={include_weekly}）...")
+        result = orchestrator.execute_catchup(
+            start_date=start_date, end_date=end_date,
+            include_weekly=include_weekly, dry_run=dry_run,
+            include_kline=not skip_kline)
+    except ValueError as e:
+        click.echo(f"\n✗ 参数错误: {e}")
+        sys.exit(2)
+    click.echo(f"\n{'✓' if result['success'] else '✗'} 多日追赶完成（"
+               f"{len(result.get('days') or [])} 个交易日，{result.get('duration', 0) / 60:.1f} 分钟）:")
+    for d in result.get('days') or []:
+        dr = (result.get('per_day') or {}).get(d) or {}
+        click.echo(f"  - [{d}] status={dr.get('execution_status')} "
+                   f"duration={dr.get('duration', 0):.1f}s report={dr.get('report_path') or '-'}")
     code = orchestrator_exit_code(result)
     click.echo(f"  - 退出码: {code}")
     sys.exit(code)
@@ -833,24 +868,67 @@ def review_group():
 @review_group.command('generate')
 @click.option('--as-of', default=None, help='锚定日 yyyyMMdd，默认取库内最新交易日')
 @click.option('--output-dir', default=None, help='输出目录（覆盖配置 review.output_dir）')
+@click.option('--allow-partial', is_flag=True, default=False,
+              help='L0 核心数据未就绪时允许输出带 BLOCKED 警示的排查草稿（不写缓存与预测表）')
 @click.pass_context
-def review_generate(ctx, as_of, output_dir):
-    """生成每日复盘报告（MD+HTML；取数→六维聚合→渲染→落盘）"""
+def review_generate(ctx, as_of, output_dir, allow_partial):
+    """生成每日复盘报告（MD+HTML；取数→就绪度门禁→六维聚合→渲染→落盘）"""
     from src.review import ReviewReportGenerator
-    click.echo(f"开始生成复盘报告（as_of={as_of or '库内最新交易日'}）...")
+    click.echo(f"开始生成复盘报告（as_of={as_of or '库内最新交易日'}, allow_partial={allow_partial}）...")
     generator = ReviewReportGenerator(ctx.obj['config_manager'])
     try:
-        result = generator.generate(as_of=as_of, output_dir=output_dir)
+        result = generator.generate(as_of=as_of, output_dir=output_dir,
+                                    allow_partial=allow_partial)
     except ValueError as e:
         click.echo(f"\n✗ 生成失败: {e}")
         sys.exit(1)
     except Exception as e:  # 未预期异常保持退出码非 0
         click.echo(f"\n✗ 生成异常: {e!r}")
         sys.exit(1)
-    click.echo(f"\n✓ 报告已生成（耗时 {result['duration_seconds']:.1f} 秒）:")
+    lvl = (result.get('readiness') or {}).get('level', 'READY')
+    click.echo(f"\n✓ 报告已生成（耗时 {result['duration_seconds']:.1f} 秒，就绪等级 {lvl}）:")
     click.echo(f"  - MD  : {result['md_path']}")
     click.echo(f"  - HTML: {result['html_path']}")
     click.echo(f"  - 元信息: {result['meta_path']}")
+
+
+def _run_digest_gate_check(config_manager, as_of: str, html_path: str,
+                           interpretation_path: Optional[str] = None,
+                           output_dir: Optional[str] = None,
+                           strict: bool = False) -> int:
+    """复用仓库内 check_digest 对刚装配的 digest 执行结构与 HTML 洁净度门禁（T7）。"""
+    from pathlib import Path
+    from src.review.check_digest import format_validation_report, validate_digest_bundle
+
+    repo_root = Path(__file__).resolve().parents[3]
+    html_p = Path(html_path)
+    out_dir = Path(output_dir) if output_dir else html_p.parent
+    note_p = (Path(interpretation_path) if interpretation_path
+              else out_dir / f'daily_review_{as_of}_digest_note.md')
+    if not note_p.exists():
+        return 0
+    report_p = out_dir / f'daily_review_{as_of}.md'
+    meta_p = out_dir / f'daily_review_{as_of}.meta.json'
+    csv_p = repo_root / 'data' / 'analysis' / f'daily_review_{as_of}.csv'
+    cfg_p = Path(getattr(config_manager, 'config_path', None) or (repo_root / 'config' / 'config.yaml'))
+
+    res = validate_digest_bundle(
+        note_path=note_p,
+        csv_path=csv_p if csv_p.exists() else None,
+        meta_path=meta_p if meta_p.exists() else None,
+        digest_path=html_p if html_p.exists() else None,
+        config_path=cfg_p if cfg_p.exists() else None,
+        report_path=report_p if report_p.exists() else None,
+        strict=strict,
+    )
+    for line in format_validation_report(
+        res, note_p,
+        digest_path=html_p if html_p.exists() else None,
+        config_path=cfg_p if cfg_p.exists() else None,
+        report_path=report_p if report_p.exists() else None,
+    ):
+        click.echo(line)
+    return int(res['exit_code'])
 
 
 @review_group.command('digest')
@@ -859,9 +937,13 @@ def review_generate(ctx, as_of, output_dir):
               help='解读文本 md 路径（复盘 agent 撰写；缺省先试约定路径 '
                    '<output_dir>/daily_review_<锚定日>_digest_note.md）')
 @click.option('--output-dir', default=None, help='输出目录（覆盖配置 review.output_dir）')
+@click.option('--skip-check', is_flag=True, default=False,
+              help='跳过内嵌结构与 HTML 洁净度门禁（仅排障调试使用）')
+@click.option('--strict-check', is_flag=True, default=False,
+              help='存在数字/语汇 WARN 时同样返回非零退出码')
 @click.pass_context
-def review_digest(ctx, as_of, interpretation, output_dir):
-    """生成图文并茂复盘解读 HTML（SVG 图表+解读文本，自包含可离线打开）"""
+def review_digest(ctx, as_of, interpretation, output_dir, skip_check, strict_check):
+    """生成图文并茂复盘解读 HTML（SVG 图表+解读文本，默认自动串联强校验门禁）"""
     from src.review.digest import build_digest
     click.echo(f"开始生成复盘解读 HTML（as_of={as_of or '库内最新交易日'}）...")
     try:
@@ -877,6 +959,62 @@ def review_digest(ctx, as_of, interpretation, output_dir):
     interp = '已装配解读文本' if result['has_interpretation'] else '未附解读文本（占位）'
     click.echo(f"\n✓ 解读 HTML 已生成（耗时 {result['duration_seconds']:.1f} 秒，{interp}）:")
     click.echo(f"  - HTML: {result['html_path']}")
+    if result['has_interpretation'] and not skip_check:
+        click.echo("\n执行发布门禁校验（check-digest）...")
+        rc = _run_digest_gate_check(
+            ctx.obj['config_manager'],
+            as_of=result['as_of'],
+            html_path=result['html_path'],
+            interpretation_path=interpretation,
+            output_dir=output_dir,
+            strict=strict_check,
+        )
+        if rc != 0:
+            sys.exit(rc)
+
+
+@review_group.command('check-digest')
+@click.option('--as-of', required=True, help='锚定日 yyyyMMdd')
+@click.option('--interpretation', 'interpretation', default=None,
+              help='解读文本 md 路径（缺省取 <output_dir>/daily_review_<锚定日>_digest_note.md）')
+@click.option('--output-dir', default=None, help='报告目录（覆盖配置 review.output_dir）')
+@click.option('--print-facts', is_flag=True, default=False,
+              help='从当日 daily_review CSV 与六维报告提取三条机器底稿事实行')
+@click.option('--strict', is_flag=True, default=False, help='存在 WARN 时返回退出码 1')
+@click.pass_context
+def review_check_digest(ctx, as_of, interpretation, output_dir, print_facts, strict):
+    """独立执行 digest 结构规则、三链数字白名单与 HTML 洁净度门禁校验"""
+    from pathlib import Path
+    cfg = ctx.obj['config_manager'].load_config()
+    repo_root = Path(__file__).resolve().parents[3]
+    out_cfg = output_dir or ((cfg.get('review') or {}).get('output_dir') or 'doc/reports')
+    out_dir = Path(out_cfg) if Path(out_cfg).is_absolute() else (repo_root / out_cfg)
+    if print_facts:
+        from src.review.check_digest import digest_facts
+        csv_p = repo_root / 'data' / 'analysis' / f'daily_review_{as_of}.csv'
+        rpt_p = out_dir / f'daily_review_{as_of}.md'
+        try:
+            for fact in digest_facts(csv_p, rpt_p):
+                click.echo('- ' + fact)
+        except Exception as e:
+            click.echo(f"✗ 提取底稿事实失败: {e}")
+            sys.exit(2)
+        return
+    html_p = out_dir / f'daily_review_{as_of}_digest.html'
+    note_p = Path(interpretation) if interpretation else (out_dir / f'daily_review_{as_of}_digest_note.md')
+    if not note_p.exists():
+        click.echo(f"✗ 解读文件不存在: {note_p}")
+        sys.exit(2)
+    rc = _run_digest_gate_check(
+        ctx.obj['config_manager'],
+        as_of=as_of,
+        html_path=str(html_p),
+        interpretation_path=str(note_p),
+        output_dir=str(out_dir),
+        strict=strict,
+    )
+    if rc != 0:
+        sys.exit(rc)
 
 
 @review_group.command('backfill-sentiment')
@@ -949,11 +1087,16 @@ def sync_macro_indicator(ctx, start_date, end_date, indicators, dry_run):
         click.echo(f"\n{'✓' if result['success'] else '✗'} 宏观指标回填"
                    f"（{start_date}~{end_date}）累计 {total} 行")
         for code, st in stats.items():
+            if not isinstance(st, dict):
+                continue
             click.echo(f"  - {code}: {st['status']} rows={st.get('rows', 0)}")
         return
     result = manager.execute(dry_run=dry_run, indicators=codes)
-    click.echo(f"\n{'✓' if result['success'] else '✗'} 宏观指标同步")
+    total_rows = result['stats'].get('rows', 0)
+    click.echo(f"\n{'✓' if result['success'] else '✗'} 宏观指标同步（累计处理 {total_rows} 行）")
     for code, st in result['stats'].items():
+        if not isinstance(st, dict):
+            continue
         line = f"  - {code}: {st['status']}"
         if st.get('latest_date'):
             line += f" latest={st['latest_date']}"
@@ -1366,10 +1509,124 @@ def sync_gbbq_events(ctx, dry_run):
     click.echo(f"  - {r['stats']}")
 
 
+@click.command('reconcile-review-day')
+@click.option('--trade-date', '--as-of', 'trade_date', default=None,
+              help='交易日 yyyyMMdd，支持逗号分隔多日（如 20261125,20261126；缺省最近已收盘交易日）')
+@click.option('--apply', 'apply_fix', is_flag=True, default=False,
+              help='执行联动修复（缺省只读体检，不写库）')
+@click.option('--skip-package', is_flag=True, default=False,
+              help='跳过通达信官网盘后包对拍，仅检查/补齐库内资金流、估值与情绪缺口')
+@click.option('--save-csv/--no-csv', default=False,
+              help='补修日K时是否同步写入 CSV（默认 --no-csv 加速）')
+@click.option('--recompute-valuation', is_flag=True, default=False,
+              help='即使估值无缺行也强制按最新 raw_close 口径重算')
+@click.option('--recompute-sentiment', is_flag=True, default=False,
+              help='即使日K无变动也强制级联重算情绪指标')
+@click.pass_context
+def reconcile_review_day(ctx, trade_date, apply_fix, skip_package, save_csv,
+                         recompute_valuation, recompute_sentiment):
+    """盘后日频对账与下游联动补齐（盘后包缺口/量差 + 资金流 + 估值 + 情绪）"""
+    from src.sync.review_reconcile_manager import ReviewReconcileManager
+    manager = ReviewReconcileManager(ctx.obj['config_manager'])
+    try:
+        result = manager.execute(
+            trade_date=trade_date,
+            apply=apply_fix,
+            skip_package=skip_package,
+            save_to_csv=save_csv,
+            recompute_valuation=recompute_valuation,
+            recompute_sentiment=recompute_sentiment,
+        )
+    except ValueError as e:
+        click.echo(f"\n✗ 参数错误: {e}")
+        sys.exit(2)
+
+    mode_txt = '联动修复' if apply_fix else '只读体检'
+    click.echo(f"\n{'✓' if result['success'] else '✗'} 盘后对账（{mode_txt}，{result['duration']:.1f}s）:")
+    for ymd in result['dates']:
+        rec = result['days'][ymd]
+        b = rec['before']
+        a = rec['after']
+        def _sent_label(snap):
+            if not snap['sentiment_exists']:
+                return '缺'
+            if snap.get('sentiment_stale'):
+                return f"滞后({snap.get('sentiment_stock_count')}/{snap['kline_rows']})"
+            return '一致'
+
+        click.echo(
+            f"  [{ymd}] 盘后包={b['package_status']} | "
+            f"体检前: 缺口(沪深/北交)={len(b['missing_traded_sh_sz'])}/{len(b['missing_traded_bj'])}, "
+            f"价差={len(b['price_diff_codes'])}, 量差={len(b['volume_diff_codes'])}, "
+            f"缺资金流={len(b['missing_money_flow'])}, 缺估值={len(b['missing_valuation'])}, "
+            f"情绪={_sent_label(b)}"
+        )
+        if apply_fix:
+            click.echo(
+                f"  [{ymd}] 修复后: 缺口(沪深/北交)={len(a['missing_traded_sh_sz'])}/{len(a['missing_traded_bj'])}, "
+                f"价差={len(a['price_diff_codes'])}, 量差={len(a['volume_diff_codes'])}, "
+                f"缺资金流={len(a['missing_money_flow'])}, 缺估值={len(a['missing_valuation'])}, "
+                f"情绪={_sent_label(a)} -> {'✓ 清零' if a['clean'] else '✗ 未清零'}"
+            )
+    if result.get('sentiment_recomputed'):
+        sr = result['sentiment_recomputed']
+        click.echo(f"  - 情绪指标级联重算: {sr['start_date']}~{sr['end_date']} "
+                   f"({sr['days_done']} 日, {'成功' if sr['success'] else '失败'})")
+    for err in result.get('errors') or []:
+        click.echo(f"  - 错误: {err}")
+    if result.get('report_path'):
+        click.echo(f"  - 报告: {result['report_path']}")
+    if not result['success']:
+        sys.exit(1)
+
+
+@click.command('calc-derived-index')
+@click.option('--start', 'start_date', default=None,
+              help='起始日期 yyyyMMdd（与 --rebuild 配合全量回填；缺省=自动从水位增量补齐）')
+@click.option('--end', 'end_date', default=None,
+              help='结束日期 yyyyMMdd（缺省=库内沪主板最新日K日期）')
+@click.option('--as-of', 'as_of', default=None,
+              help='幂等补齐至指定交易日 yyyyMMdd（与 daily_review 前置节点同口径）')
+@click.option('--rebuild', is_flag=True, default=False,
+              help='从基日前镜像起点（默认 20190101）全量重建')
+@click.option('--dry-run', is_flag=True, default=False, help='试运行，不写库')
+@click.pass_context
+def calc_derived_index(ctx, start_date, end_date, as_of, rebuild, dry_run):
+    """计算并落库衍生指数（上证剔科创 sh.990001，路线 B 沪主板流通市值正向合成）"""
+    from src.sync.derived_index_manager import SseExStarIndexBuilder
+    builder = SseExStarIndexBuilder(ctx.obj['config_manager'])
+    if as_of and not rebuild and not start_date and not end_date:
+        result = builder.ensure_up_to_date(as_of, dry_run=dry_run)
+    else:
+        result = builder.execute(
+            start_date=start_date, end_date=end_date,
+            rebuild=rebuild, dry_run=dry_run, write_report=not dry_run,
+        )
+    st = result.get('stats') or {}
+    if result.get('success'):
+        click.echo(
+            f"\n✓ 衍生指数 {result.get('index_name', '上证剔科创')}({result.get('ts_code', 'sh.990001')})"
+            f"{' [dry-run]' if dry_run else ''} 完成（{result.get('duration', 0):.1f}s）:"
+            f" 区间 {st.get('start_date')}~{st.get('end_date')}，"
+            f"写入 {st.get('rows', 0)} 行（镜像 {st.get('mirror_rows', 0)} / 合成 {st.get('calc_rows', 0)}）"
+        )
+        if st.get('last_date'):
+            click.echo(f"  - 最新: {st['last_date']} 收盘 {st.get('last_close')} "
+                       f"({st.get('last_change_rate')}%)")
+    else:
+        click.echo(f"\n✗ 衍生指数计算失败: {result.get('errors')}")
+        sys.exit(1)
+    if result.get('report_path'):
+        click.echo(f"  - 报告: {result['report_path']}")
+
+
 review_commands = [
+    calc_derived_index,
     sync_financial_versions,
     sync_gbbq_events,    # §7.3 批次 C：财报版本行回填（公告证据+季度包数值）
+    reconcile_review_day,       # 盘后日频对账与下游联动补齐
     sync_review_all,
+    sync_review_catchup,
     sync_review_data,
     sync_review_pending,        # 批次3（方案 V1.1 §5.2）：补采待办到期领取器
     recover_kline_raw_fallback, # 批次2（方案 V1.1 §4）：独立 raw 兜底恢复作业

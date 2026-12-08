@@ -303,3 +303,25 @@ max(基阈值, atr_k×ATR20%)，indicators 库 ATR 口径；ATR 不足退化回�
 
 采集纪律（方案 §5.3）：两态异常契约（no_data vs error）/ 串行限速 / upsert 幂等 +
 断点查库 / 列契约集中化（INDICATOR_META）/ 均不进 sync-review-all（独立命令触发）。
+
+### 11. 链级前置数据处理节点（`pre_nodes`，2026-12-01 新增）
+
+在 `ChainConfig` / `ChainEngine` 中引入链级前置节点机制（`pre_node_registry.py`），在解析锚定日 `as_of` 后、加载全市场逐股 K 线前执行一次，专责跨股数据加工与落库，不污染逐股纯函数模块及 CSV schema。
+
+- **上证剔科创指数合成**（`sse_ex_star_index`，挂载于 `daily_review` 链首个节点）：按路线 B（沪主板 `600/601/603/605` 流通市值派许链式正向合成，2020-07-21 基点 3320.89，价格指数除息自然回落，对齐官方新股缓冲与停牌保留分母）幂等补齐 `sh.990001` 写入 `trade_index_info`。
+
+### 12. 财报结构化八大基本面分析模块登记（V1.3，2026-12-07 新增）
+
+所有模块均严格遵守零库/零网络纯函数红线，只读消费 `ctx.upstream['financial_capabilities']`：
+
+| 英文名 | 中文名 | 核心口径与状态透明原则 |
+|---|---|---|
+| `financial_growth` | 财报成长性分析 | 单季同年度相邻期差分、四级 TTM 状态、3年 CAGR（防借壳跨期与负基数） |
+| `financial_profitability` | 财报盈利能力分析 | 毛利率（金融业免算）、净利率、研发强度及负净资产保护 TTM-ROE |
+| `financial_cashflow` | 财报现金流质量分析 | 经营现金流净额、收现比、净现比、资本开支与资本开支后 FCF |
+| `financial_solvency` | 财报偿债压力分析 | 负债率、五态安全全口径有息负债、净债务及受限资金附注就绪态 |
+| `financial_turnover` | 财报营运周转分析 | 跨准则广义应收/存货周转天数与广义预收/合同负债（金融业免算） |
+| `financial_valuation` | 财报估值回报分析 | 时点对齐 PE-TTM、扣非 PE-TTM、严格扣除其他权益工具的普通股 PB |
+| `financial_risk` | 财报财务风险排雷 | 商誉占比、非标审计意见及未覆盖附注诚实标未知（绝不将缺失推导为安全） |
+| `financial_segment` | 财报主营业务结构分析 | 产品/行业/地区三轴隔离展示收入与毛利贡献（季报免披露显式标注） |
+

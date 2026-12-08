@@ -43,7 +43,10 @@ from ..kline_1min.adapters import (
 from ..kline_1min.usecase import Kline1MinSyncUseCase
 from .kline_rise_25pre import generate_kline_rise_25pre
 from .report_writer import write_markdown_report
-from .kline_day_pipeline import KlineDaySharedState, KlineDayDeps, RawFallbackBudget, process_one_stock, safe_process_one_stock, merge_stock_result
+from .kline_day_pipeline import (
+    KlineDaySharedState, KlineDayDeps, RawFallbackBudget, StockFetchPlan,
+    process_one_stock, safe_process_one_stock, merge_stock_result
+)
 
 class SyncManager:
     """数据同步管理器"""
@@ -263,14 +266,15 @@ class SyncManager:
         end_date: Optional[str] = None,
         ts_codes: Optional[List[str]] = None,
         save_to_csv: bool = True,
-        save_to_db: bool = True
+        save_to_db: bool = True,
+        force: bool = False
     ) -> Dict[str, Any]:
         """
-        同步日K线数据 - 支持数据初始化/增量更新/指定日期范围
+        同步日K线数据 - 支持数据初始化/逐股高水位增量/指定日期范围
 
-        R-07c 拆分后本方法为编排壳：参数解析、数据源连接、批循环与线程池、汇总、报告；
+        R-07c 拆分后本方法为编排壳：参数解析、数据源连接、水位线规划、批循环与线程池、汇总、报告；
         单股处理流程见 kline_day_pipeline.py（process_one_stock / merge_stock_result）。
-        签名与返回键集合完全不变（外部契约：failed_stocks/detection/source_missing）。
+        签名与返回键集合向后兼容（外部契约：failed_stocks/detection/source_missing）。
         """
         result = {
             'success': False,
@@ -289,6 +293,7 @@ class SyncManager:
         start_ts = time.time()
         max_workers: Optional[int] = None
         stock_batch_size: Optional[int] = None
+        watermark_mode = False
         try:
             if not self.tdx_api_source.connect():
                 raise RuntimeError("Tdx API连接失败")
@@ -297,8 +302,6 @@ class SyncManager:
             if not stocks:
                 result['success'] = True
                 return result
-
-            stock_ts_codes = [s['ts_code'] for s in stocks if s.get('ts_code')]
 
             trade_dates: Optional[List[str]] = None
             is_explicit_range = bool(start_date and end_date)
@@ -316,42 +319,101 @@ class SyncManager:
                     result['success'] = True
                     return result
 
+            watermark_mode = (not init_mode and not is_explicit_range)
+            stock_plans: Optional[Dict[str, StockFetchPlan]] = None
+            work_stocks: List[Dict[str, Any]] = stocks
+            fund_groups: Optional[Dict[str, Any]] = None
+            target_date = trade_dates[-1] if trade_dates else None
+
+            if watermark_mode and target_date:
+                stocks, stock_plans, wm_stats, fund_groups = self._build_watermark_stock_plans(
+                    stocks,
+                    target_date=target_date,
+                    force=force,
+                    allow_skip_delisted=(not bool(ts_codes))
+                )
+                ctx.watermark_stats.update(wm_stats)
+                ctx.target_date = target_date
+                if not stocks:
+                    result['success'] = True
+                    result['watermark_stats'] = dict(ctx.watermark_stats)
+                    return result
+                work_stocks = []
+                for s in stocks:
+                    code = s.get('ts_code')
+                    plan = stock_plans.get(code) if code else None
+                    if plan is not None and plan.skip:
+                        if code:
+                            ctx.submitted_stocks.add(code)
+                    else:
+                        work_stocks.append(s)
+                self.logger.info(
+                    f"日K逐股水位线规划完成(目标日={target_date}, force={force}): "
+                    f"退市跳过={wm_stats['skipped_delisted']}, 北交老码跳过={wm_stats.get('skipped_bj_legacy', 0)}, "
+                    f"已最新跳过={wm_stats['skipped_up_to_date']}, "
+                    f"单日={wm_stats['single_day']}, 多日追补={wm_stats['multi_day']}, "
+                    f"新股首建={wm_stats['initial_stock']}, 超窗全量={wm_stats['full_fallback']}"
+                )
+
+            stock_ts_codes = [s['ts_code'] for s in stocks if s.get('ts_code')]
             run_mode_name = ('init' if init_mode
                              else ('codes' if ts_codes
                                    else ('explicit_range' if is_explicit_range else 'daily')))
-            # 批次1（方案 V1.1 §3.1）：数据库写入模式下保存本次目标范围清单
+            # 批次1（方案 V1.1 §3.1；2026-12-02 增补在市/非在市分层）：数据库写入模式下保存本次目标范围清单
             # （按交易日、市场分组），供缺口对账与进程中断后重新对账
             scope_path = None
+            exempt_inactive_codes: List[str] = []
             if save_to_db:
                 try:
+                    active_scope_codes, exempt_inactive_codes = self._split_active_and_exempt_stocks(
+                        stocks, target_date)
                     scope_path = self._save_kline_day_scope_manifest(
-                        run_mode_name, trade_dates, stock_ts_codes)
+                        run_mode_name, trade_dates, stock_ts_codes, stocks=stocks)
+                    # T-05：显式区间全市场补齐与水位线增量统一在市口径——跳过已退市与北交旧码，
+                    # 消除约 200+ 只无效标的拉取浪费
+                    if is_explicit_range and not ts_codes and exempt_inactive_codes:
+                        exempt_set = set(exempt_inactive_codes)
+                        work_stocks = [s for s in work_stocks if s.get('ts_code') not in exempt_set]
+                        for ex_c in exempt_inactive_codes:
+                            ctx.submitted_stocks.add(ex_c)
+                        self.logger.info(
+                            f"显式区间过滤非在市豁免标的 {len(exempt_inactive_codes)} 只，"
+                            f"实际提交在市标的 {len(work_stocks)} 只"
+                        )
                 except Exception as e:
                     self.logger.warning(f"目标范围清单保存失败（不影响采集）: {e}")
 
             # 批次4（方案 V1.1 §3.2）：日 K 行情可用性预检——真实 qfq tail 请求沪/深/北
             # 代表标的，校验日期与返回结构；与 /api/health 存活检查分层（后者管可达性）。
             # 尚未到发布时间、响应畸形、日期滞后分别留痕，不阻断主体（主体按单股口径处理）。
-            if not init_mode and save_to_db:
-                preflight = self._preflight_kline_day(stocks, trade_dates)
+            if not init_mode and save_to_db and work_stocks:
+                preflight = self._preflight_kline_day(work_stocks, trade_dates)
                 result['preflight'] = preflight
 
-            fundamentals_map = self._build_fundamentals_map(
-                init_mode=init_mode,
-                ts_codes=stock_ts_codes,
-                start_date=start_date,
-                end_date=end_date
-            )
+            if watermark_mode:
+                fundamentals_map = (
+                    self._build_watermark_fundamentals_map(fund_groups or {}, target_date)
+                    if work_stocks else {}
+                )
+            else:
+                fundamentals_map = self._build_fundamentals_map(
+                    init_mode=init_mode,
+                    ts_codes=stock_ts_codes,
+                    start_date=start_date,
+                    end_date=end_date
+                )
 
-            total_stocks = len(stocks)
+            scope_total = len(stocks)
+            total_stocks = len(work_stocks)
 
-            # 双源拉取模式：init=双全量；日常/近期区间=双尾部；远期区间=双全量
-            # 判定原则：只要请求区间的起点落在最近 tail_window 个交易日内，就用 tail 覆盖，
-            # 不再拉全历史（~1MB/只），避免"补 1~2 天却全量拉取"压垮中间件。
+            # 双源拉取模式：init=双全量；水位线增量=按 stock_plans 单股决定；
+            # 显式区间=起点落在最近 tail_window 个交易日内走 tail，否则双全量
             tail_limit = int(self.config_manager.get('sync.kline_day_tail_limit', 5))
             tail_window = int(self.config_manager.get('sync.kline_day_tail_window', 10))
             if init_mode:
                 fetch_full = True
+            elif watermark_mode:
+                fetch_full = False
             else:
                 span_len = self._trade_span_to_today(min(trade_dates)) if trade_dates else 10 ** 6
                 if span_len <= tail_window:
@@ -395,7 +457,12 @@ class SyncManager:
                 filter_raw=self._filter_raw_kline_by_dates,
                 normalize_records=self._normalize_kline_day_records,
                 raw_fallback_budget=raw_fb_budget,
-                circuit_breaker_threshold=int(self.config_manager.get('sync.kline_day_circuit_breaker', 20) or 20)
+                circuit_breaker_threshold=int(self.config_manager.get('sync.kline_day_circuit_breaker', 20) or 20),
+                stock_plans=stock_plans,
+                explicit_auto_rebase=bool(
+                    is_explicit_range and not fetch_full
+                    and self.config_manager.get('sync.kline_day_explicit_auto_rebase', True)
+                ),
             )
 
             max_workers = self.config_manager.get('sync.kline_max_workers', 1)
@@ -405,7 +472,7 @@ class SyncManager:
             except (TypeError, ValueError):
                 self.logger.warning(f"kline_stock_batch_size配置无效({raw_batch_size})，已回退为1000")
                 stock_batch_size = 1000
-            total_batches = (total_stocks + stock_batch_size - 1) // stock_batch_size
+            total_batches = (total_stocks + stock_batch_size - 1) // stock_batch_size if total_stocks else 0
 
             # 批次1（方案 V1.1 §3.1）：取消/未提交股票留痕（缺口清单分项）
             cancelled_stocks: List[str] = []
@@ -415,11 +482,11 @@ class SyncManager:
                 if ctx.circuit_tripped:
                     # F5 整批熔断：上一批已触发，剩余批次不再提交——整批记"未提交"
                     not_submitted_stocks.extend(
-                        s.get('ts_code') for s in stocks[batch_start:batch_start + stock_batch_size]
+                        s.get('ts_code') for s in work_stocks[batch_start:batch_start + stock_batch_size]
                         if s.get('ts_code'))
                     self.logger.error(f"熔断生效，跳过批次 {batch_no}/{total_batches}")
                     continue
-                stock_batch = stocks[batch_start:batch_start + stock_batch_size]
+                stock_batch = work_stocks[batch_start:batch_start + stock_batch_size]
                 batch_end = batch_start + len(stock_batch)
                 self.logger.info(
                     f"日K线批次开始: 第{batch_no}/{total_batches}批, 股票[{batch_start + 1}-{batch_end}]"
@@ -495,21 +562,45 @@ class SyncManager:
                 result['errors'].append(ctx.circuit_error)
             # F8：全场级故障显式化——失败股超过一半即判失败（strict 模式下中间件
             # 宕机会使绝大多数股票计 failed，不再"成功 0 记录"）
-            if total_stocks and result.get('failed_stocks', 0) > total_stocks * 0.5:
+            if scope_total and result.get('failed_stocks', 0) > scope_total * 0.5:
                 result['success'] = False
                 result['errors'].append(
-                    f"全场级故障: 失败 {result['failed_stocks']}/{total_stocks} 只（>50%），"
+                    f"全场级故障: 失败 {result['failed_stocks']}/{scope_total} 只（>50%），"
                     f"疑中间件不可用或数据源异常")
             result['circuit_tripped'] = ctx.circuit_tripped
-            # 除权触发清单落盘（方案 4.2）：日常增量检出 qfq_rebase 的股票清单，
-            # 供复权因子增量同步（adjust_factor_manager）读取；与当日已有清单合并，幂等。
-            # 文件名用本次同步的目标交易日（非 wall clock，跨零点补跑防错位，见 P-10）
-            if not init_mode and not is_explicit_range and ctx.xdxr_hit_codes:
+            # 除权触发清单落盘（方案 4.2 + T-05）：日常增量与短显式区间自愈检出 qfq_rebase 的股票清单，
+            # 按实际命中日期分桶落 tmp/adjust_trigger_YYYYMMDD.json（多日追补逐日触达），幂等合并
+            if not init_mode and ctx.xdxr_hit_codes:
                 try:
-                    self._write_adjust_trigger(ctx.xdxr_hit_codes,
-                                               trade_date=max(trade_dates) if trade_dates else None)
+                    fallback_td = max(trade_dates) if trade_dates else None
+                    if ctx.xdxr_hits_by_date:
+                        written_dates = set()
+                        for d_hit, codes_hit in sorted(ctx.xdxr_hits_by_date.items()):
+                            use_d = d_hit if len(d_hit) == 8 else fallback_td
+                            self._write_adjust_trigger(codes_hit, trade_date=use_d)
+                            written_dates.add(use_d)
+                        # 同时确保目标末日清单可触达（便于当日盘后增量 factor 一步消费）
+                        if fallback_td and fallback_td not in written_dates:
+                            self._write_adjust_trigger(ctx.xdxr_hit_codes, trade_date=fallback_td)
+                    else:
+                        self._write_adjust_trigger(ctx.xdxr_hit_codes, trade_date=fallback_td)
                 except Exception as e:
                     self.logger.warning(f"除权触发清单落盘失败（不影响日K同步）: {e}")
+
+            # T-05：全量接缝告警持久化（不截断，保留完整清单供复查与重拉）
+            if ctx.all_seam_alerts:
+                try:
+                    from .review_common import save_manifest, tmp_dir
+                    seam_path = tmp_dir() / f"kline_seam_alerts_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+                    save_manifest(seam_path, {
+                        'generated_at': datetime.now().isoformat(timespec='seconds'),
+                        'trade_dates': trade_dates or [],
+                        'total': len(ctx.all_seam_alerts),
+                        'alerts': ctx.all_seam_alerts,
+                    })
+                    result['seam_alerts_path'] = str(seam_path)
+                except Exception as e:
+                    self.logger.warning(f"全量接缝告警落盘失败（不影响日K同步）: {e}")
 
             # 批次1（方案 V1.1 §3.1）：缺口清单——失败/取消/未提交/目标日缺行分项，
             # 与目标范围清单对账后落盘；报告中展示应到、实到、豁免与仍缺
@@ -517,7 +608,8 @@ class SyncManager:
                 try:
                     gap_summary = self._build_kline_day_gap_ledger(
                         run_mode_name, trade_dates, stock_ts_codes, ctx,
-                        cancelled_stocks, not_submitted_stocks)
+                        cancelled_stocks, not_submitted_stocks,
+                        exempt_inactive_codes=exempt_inactive_codes)
                     result['gap_summary'] = gap_summary
                 except Exception as e:
                     self.logger.warning(f"缺口清单构建失败（不影响日K同步）: {e}")
@@ -565,6 +657,10 @@ class SyncManager:
         # 批次1（方案 V1.1 §3.1）：失败分类计数与观察模式组统计透出
         result['failure_counts'] = dict(ctx.failure_counts)
         result['group_stats'] = {k: dict(v) for k, v in ctx.group_stats.items()}
+        if watermark_mode:
+            result['watermark_stats'] = dict(ctx.watermark_stats)
+            if ctx.backfilled_dates_count:
+                result['backfilled_dates'] = dict(sorted(ctx.backfilled_dates_count.items()))
         result['report_path'] = self._write_kline_day_report(result, ctx.anomalies, timing)
 
         return result
@@ -576,7 +672,9 @@ class SyncManager:
                                  raw_fallback_budget: Any = None) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         """
         合并双源日K：前复权序列（同花顺源）为主表，原始序列（通达信源）提供
-        amount 与 raw_close。以 trade_date 对齐，原始域缺失时留空。
+        amount、raw_close 与 volume（仅原始域缺失时回退前复权源 volume，避免
+        同花顺源偶发成交量截断/漏报污染 his_kline_day.volume 与换手率）。
+        以 trade_date 对齐，原始域缺失时 amount/raw_close 留空。
         字段保持中间件原始单位（价格/成交额=厘，成交量=手），由 normalize 统一换算。
 
         【raw 兜底（日K线raw兜底与自动恢复方案 V1.0）】qfq 主表缺失、而 raw 存在的
@@ -657,6 +755,8 @@ class SyncManager:
             else:
                 row['Amount'] = item.get('Amount')
                 row['RawClose'] = item.get('Close')
+                if item.get('Volume') is not None:
+                    row['Volume'] = item.get('Volume')
         return [merged[key] for key in sorted(merged.keys())], raw_skips
 
     def _raw_fallback_no_exrights(self, raw_item: Dict[str, Any],
@@ -722,8 +822,19 @@ class SyncManager:
             by_stock.setdefault(r['ts_code'], []).append(r['trade_date'])
 
         target = max(trade_dates) if trade_dates else date.today().strftime('%Y%m%d')
-        recovered_keys: List[tuple] = []
-        for ts_code, dates in by_stock.items():
+        # 限制内嵌恢复单次最大股票数并并发执行，防止历史大积压串行阻塞日K主流程；
+        # 剩余台账交由独立作业 recover-kline-raw-fallback 分批消费。
+        max_embedded = int(self.config_manager.get(
+            'sync.kline_day_raw_fallback.embedded_recover_max_stocks', 50) or 50)
+        stock_items = list(by_stock.items())
+        if max_embedded > 0 and len(stock_items) > max_embedded:
+            self.logger.info(
+                f"raw 兜底内嵌恢复截断: 待恢复 {len(stock_items)} 只超过内嵌上限 {max_embedded} 只，"
+                f"本次处理前 {max_embedded} 只，其余请运行 recover-kline-raw-fallback"
+            )
+            stock_items = stock_items[:max_embedded]
+
+        def _recover_one(ts_code: str, dates: List[str]) -> List[tuple]:
             api_code = ts_code.replace('.', '').upper()
             oldest = min(dates)
             try:
@@ -735,7 +846,7 @@ class SyncManager:
                 qfq_list = self.tdx_api_source.get_kline_qfq_tail(api_code, tail_limit)
             except Exception as e:
                 self.logger.warning(f"raw 兜底恢复 qfq 拉取失败: {ts_code} {e}")
-                continue
+                return []
             qmap = {}
             for item in qfq_list or []:
                 if isinstance(item, dict):
@@ -746,6 +857,7 @@ class SyncManager:
                         # 未收盘交易日（盘中实时 bar）不得作为恢复依据（同独立恢复作业）
                         continue
                     qmap[d] = item
+            done: List[tuple] = []
             for d in dates:
                 item = qmap.get(d)
                 if not item:
@@ -763,7 +875,22 @@ class SyncManager:
                 updated = self.db_conn.update_raw_fallback_row_prices(
                     ts_code, d, open_v, high_v, low_v, close_v, preclose_v, change_rate_v)
                 if updated:
-                    recovered_keys.append((ts_code, d))
+                    done.append((ts_code, d))
+            return done
+
+        recovered_keys: List[tuple] = []
+        if len(stock_items) <= 1:
+            for ts_code, dates in stock_items:
+                recovered_keys.extend(_recover_one(ts_code, dates))
+        else:
+            workers = min(4, len(stock_items))
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = [executor.submit(_recover_one, tc, ds) for tc, ds in stock_items]
+                for fut in as_completed(futures):
+                    try:
+                        recovered_keys.extend(fut.result())
+                    except Exception as e:
+                        self.logger.warning(f"raw 兜底并发恢复单股异常: {e}")
 
         if recovered_keys:
             self.db_conn.mark_raw_fallback_recovered(recovered_keys, recover_source='recovery_stage')
@@ -777,9 +904,44 @@ class SyncManager:
 
     # ---------- 批次1（数据采集链路耗时优化技术方案 V1.1 §3.1）：范围/缺口清单与预检 ----------
 
+    @staticmethod
+    def _split_active_and_exempt_stocks(
+        stocks: Optional[List[Dict[str, Any]]],
+        target_date: Optional[str],
+    ) -> Tuple[List[str], List[str]]:
+        """按目标交易日拆分「在市应采标的」与「非在市豁免标的」（已退市/未上市/北交旧码）。"""
+        td = str(target_date or '').replace('-', '').strip()[:8]
+        active: List[str] = []
+        exempt: List[str] = []
+        for s in stocks or []:
+            ts_code = s.get('ts_code')
+            if not ts_code:
+                continue
+            code_low = str(ts_code).lower()
+            status = str(s.get('list_status') or '').upper()
+            list_date = str(s.get('list_date') or '').replace('-', '').strip()[:8]
+            delist_date = str(s.get('delist_date') or '').replace('-', '').strip()[:8]
+
+            is_exempt = False
+            if code_low.startswith(('bj.43', 'bj.83', 'bj.87')):
+                is_exempt = True
+            elif td and list_date and len(list_date) == 8 and list_date > td:
+                is_exempt = True
+            elif td and delist_date and len(delist_date) == 8 and delist_date <= td:
+                is_exempt = True
+            elif status == 'D' and (not td or not delist_date or delist_date <= td):
+                is_exempt = True
+
+            if is_exempt:
+                exempt.append(ts_code)
+            else:
+                active.append(ts_code)
+        return active, sorted(set(exempt))
+
     def _save_kline_day_scope_manifest(self, run_mode_name: str,
                                        trade_dates: Optional[List[str]],
-                                       stock_ts_codes: List[str]) -> Optional[str]:
+                                       stock_ts_codes: List[str],
+                                       stocks: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
         """保存本次目标范围清单（按市场分组；tmp/kline_day_scope_YYYYMMDD.json）。
 
         数据库写入模式下调用（§3.1：为本次目标范围保存按交易日、市场分组的代码清单），
@@ -794,18 +956,31 @@ class SyncManager:
             codes_by_market.setdefault(m, []).append(c)
         target_dates = trade_dates or []
         fname_date = max(target_dates) if target_dates else date.today().strftime('%Y%m%d')
-        payload = {
+        payload: Dict[str, Any] = {
             'run_mode': run_mode_name,
             'target_dates': target_dates,
             'codes_total': len(stock_ts_codes),
             'codes_by_market': codes_by_market,
             'updated_at': datetime.now().isoformat(timespec='seconds'),
         }
+        if stocks:
+            active_codes, exempt_codes = self._split_active_and_exempt_stocks(
+                stocks, max(target_dates) if target_dates else None)
+            active_by_market: Dict[str, List[str]] = {}
+            for c in active_codes:
+                m = c.split('.')[0].lower() if '.' in c else 'unknown'
+                active_by_market.setdefault(m, []).append(c)
+            payload['active_total'] = len(active_codes)
+            payload['exempt_inactive_total'] = len(exempt_codes)
+            payload['active_codes_by_market'] = active_by_market
+            payload['exempt_inactive_codes'] = exempt_codes
         path = tmp_dir() / f'kline_day_scope_{fname_date}.json'
         save_manifest(path, payload)
+        extra = (f"，在市 {payload['active_total']} / 非在市豁免 {payload['exempt_inactive_total']}"
+                 if 'active_total' in payload else '')
         self.logger.info(
             f"目标范围清单已保存: {len(stock_ts_codes)} 只 "
-            f"（{'/'.join(f'{k}:{len(v)}' for k, v in codes_by_market.items())}，{path.name}）")
+            f"（{'/'.join(f'{k}:{len(v)}' for k, v in codes_by_market.items())}{extra}，{path.name}）")
         return str(path)
 
     def _build_kline_day_gap_ledger(self, run_mode_name: str,
@@ -813,39 +988,41 @@ class SyncManager:
                                     scope_codes: List[str],
                                     ctx: KlineDaySharedState,
                                     cancelled_stocks: List[str],
-                                    not_submitted_stocks: List[str]) -> Dict[str, Any]:
+                                    not_submitted_stocks: List[str],
+                                    exempt_inactive_codes: Optional[List[str]] = None) -> Dict[str, Any]:
         """构建缺口清单并落盘（§3.1：失败、取消、未提交、目标日缺行分项）。
 
-        - failed：已提交但失败（分类明细见 ctx.stock_failures / failure_counts）
+        - failed：已提交但失败的在市标的（非在市豁免代码剥离至 exempt_inactive）
         - cancelled：熔断取消（已提交给线程池但未开始）
         - not_submitted：熔断后未提交的批次
-        - missing_on_target：目标日库内缺行（scope - 已写行），仅增量/显式区间模式；
+        - missing_on_target：目标日库内缺行（在市 scope - 已写行），仅增量/显式区间模式；
           init 模式无单一目标日，跳过该分项
-        豁免（停牌等有证据豁免）暂无证据源，报告以注释口径说明；孤立缺行由分析链
-        "连续缺行分流"承接（工作记忆 2026-09-24 口径）。
         """
-        import json
         from .review_common import save_manifest, tmp_dir
 
-        scope_set = set(scope_codes)
-        failed_codes = [f.get('ts_code') for f in ctx.stock_failures if f.get('ts_code')]
+        exempt_set = set(exempt_inactive_codes or [])
+        active_scope_set = set(scope_codes) - exempt_set
+        raw_failed = [f.get('ts_code') for f in ctx.stock_failures if f.get('ts_code')]
+        failed_codes = [c for c in raw_failed if c not in exempt_set]
         target_dates = trade_dates or []
         missing_on_target: List[str] = []
         present_codes: set = set()
         if target_dates and run_mode_name in ('daily', 'explicit_range'):
-            # 目标日已写行（一次查询全部目标日期；缺行 = scope 交集补集）
+            # 目标日已写行（一次查询全部目标日期；缺行 = 在市 scope 交集补集）
             for td in target_dates:
                 rows = self.db_conn.execute_query(
                     "SELECT ts_code FROM his_kline_day WHERE trade_date = %s", (td,))
                 present_codes.update(r.get('ts_code') for r in rows if r.get('ts_code'))
-            missing_on_target = sorted(scope_set - present_codes
+            missing_on_target = sorted(active_scope_set - present_codes
                                        - set(c for c in cancelled_stocks if c)
                                        - set(c for c in not_submitted_stocks if c))
         fname_date = max(target_dates) if target_dates else date.today().strftime('%Y%m%d')
         payload = {
             'run_mode': run_mode_name,
             'target_dates': target_dates,
-            'expected': len(scope_codes),
+            'expected': len(active_scope_set),
+            'expected_all': len(scope_codes),
+            'exempt_inactive': sorted(exempt_set),
             'submitted': len(ctx.submitted_stocks),
             'failed': failed_codes,
             'failed_counts': dict(ctx.failure_counts),
@@ -853,14 +1030,15 @@ class SyncManager:
             'cancelled': sorted(set(c for c in cancelled_stocks if c)),
             'not_submitted': sorted(set(c for c in not_submitted_stocks if c)),
             'missing_on_target': missing_on_target,
-            'exempted_note': '停牌等有证据豁免暂无证据源；孤立单日缺行由分析链缺口分流承接',
+            'exempted_note': '退市/未上市/北交旧码已单列 exempt_inactive；停牌有成交核验由盘后包对账清单承接',
             'generated_at': datetime.now().isoformat(timespec='seconds'),
         }
         path = tmp_dir() / f'kline_day_gap_{fname_date}.json'
         save_manifest(path, payload)
         self.logger.info(
-            f"缺口清单已落盘: 失败 {len(failed_codes)} / 取消 {len(payload['cancelled'])} / "
-            f"未提交 {len(payload['not_submitted'])} / 目标日缺行 {len(missing_on_target)}（{path.name}）")
+            f"缺口清单已落盘: 失败 {len(failed_codes)} / 非在市豁免 {len(exempt_set)} / "
+            f"取消 {len(payload['cancelled'])} / 未提交 {len(payload['not_submitted'])} / "
+            f"目标日缺行 {len(missing_on_target)}（{path.name}）")
         return {**{k: v for k, v in payload.items() if k != 'failed_details'},
                 'gap_path': str(path)}
 
@@ -1408,8 +1586,8 @@ class SyncManager:
         if init_mode:
             data = self.db_conn.fetch_fundamentals_all(ts_codes)
         elif start_date and end_date:
-            end_str = self._normalize_calendar_date(end_date)
-            start_str = self._normalize_calendar_date(start_date)
+            end_str = self._normalize_date_str(end_date)
+            start_str = self._normalize_date_str(start_date)
             if not end_str or not start_str:
                 data = []
             else:
@@ -1418,6 +1596,203 @@ class SyncManager:
             data = self.db_conn.fetch_fundamentals_latest(ts_codes)
 
         return build_fundamentals_records_map(data)
+
+    def _build_watermark_stock_plans(
+        self,
+        stocks: List[Dict[str, Any]],
+        target_date: str,
+        force: bool = False,
+        allow_skip_delisted: bool = True,
+    ) -> Tuple[List[Dict[str, Any]], Dict[str, StockFetchPlan], Dict[str, int], Dict[str, Any]]:
+        """逐股高水位增量规划：按每只股票库内最后一根 K 线的交易日计算拉取与写入窗口。
+
+        策略要点：
+        - 退市股（list_status='D'）：日常全市场增量默认跳过（受 config sync.kline_day_skip_delisted 控制；
+          显式传 --codes 时 allow_skip_delisted=False 不跳过）
+        - 已最新（last_trade_date >= target_date）：默认跳过（force=True 时强制重拉 target_date）
+        - 常规/中长缺口（1 <= gap_days <= max_gap）：拉取 gap_days + overlap_bars 根，
+          仅写入 (last_trade_date, target_date] 新 K 线（重叠根供除权检测与昨收链校验）
+        - 超长缺口（gap_days > max_gap）：退化为双全量拉取，仅写入 (last_trade_date, target_date]
+        - 库内无历史新股（last_trade_date IS NULL）：双全量首次建档，写入全部 <= target_date
+        """
+        target_date = self._normalize_date_str(target_date) or str(target_date).replace('-', '')
+        stats: Dict[str, int] = {
+            'skipped_delisted': 0,
+            'skipped_bj_legacy': 0,
+            'skipped_up_to_date': 0,
+            'single_day': 0,
+            'multi_day': 0,
+            'initial_stock': 0,
+            'full_fallback': 0,
+        }
+        skip_delisted = allow_skip_delisted and bool(
+            self.config_manager.get('sync.kline_day_skip_delisted', True)
+        )
+        skip_bj_legacy = allow_skip_delisted and bool(
+            self.config_manager.get('sync.kline_day_skip_bj_legacy', True)
+        )
+        overlap_bars = max(1, int(self.config_manager.get('sync.kline_day_incremental_overlap', 3) or 3))
+        max_gap = max(10, int(self.config_manager.get('sync.kline_day_incremental_max_gap', 790) or 790))
+
+        active_stocks: List[Dict[str, Any]] = []
+        for s in stocks:
+            if skip_delisted and str(s.get('list_status') or '').upper() == 'D':
+                stats['skipped_delisted'] += 1
+                continue
+            ts_code_low = str(s.get('ts_code') or '').lower()
+            if skip_bj_legacy and ts_code_low.startswith(('bj.43', 'bj.83', 'bj.87')):
+                # 北交所老号段已整体迁至 920xxx，日常全市场增量跳过防 250 只僵尸码冷查拖慢主采集
+                stats['skipped_bj_legacy'] += 1
+                continue
+            active_stocks.append(s)
+
+        active_codes = [s['ts_code'] for s in active_stocks if s.get('ts_code')]
+        last_dates_map: Dict[str, Optional[str]] = (
+            self.db_conn.fetch_kline_day_last_dates(active_codes) if active_codes else {}
+        )
+
+        # 一次性查齐所有落后股票覆盖区间内的交易日历（避免逐股查库）
+        older_dates: List[str] = []
+        for code in active_codes:
+            td = self._normalize_date_str(last_dates_map.get(code))
+            if td and td < target_date:
+                older_dates.append(td)
+        cal_dates: List[str] = []
+        if older_dates:
+            min_last_td = max(min(older_dates), '19900101')
+            cal_dates = self._get_trade_dates(min_last_td, target_date)
+
+        plans: Dict[str, StockFetchPlan] = {}
+        single_day_codes: List[str] = []
+        multi_day_codes: List[str] = []
+        initial_codes: List[str] = []
+        min_multi_start: Optional[str] = None
+
+        for s in active_stocks:
+            ts_code = s.get('ts_code')
+            if not ts_code:
+                continue
+            last_td = self._normalize_date_str(last_dates_map.get(ts_code))
+
+            if not last_td:
+                plans[ts_code] = StockFetchPlan(
+                    fetch_full=True,
+                    tail_limit=0,
+                    trade_dates=None,
+                    max_trade_date=target_date,
+                    last_trade_date=None,
+                    gap_days=-1,
+                    is_initial_stock=True,
+                )
+                stats['initial_stock'] += 1
+                initial_codes.append(ts_code)
+                continue
+
+            if last_td >= target_date:
+                if not force:
+                    plans[ts_code] = StockFetchPlan(
+                        skip=True,
+                        skip_reason='up_to_date',
+                        last_trade_date=last_td,
+                        gap_days=0,
+                    )
+                    stats['skipped_up_to_date'] += 1
+                else:
+                    plans[ts_code] = StockFetchPlan(
+                        fetch_full=False,
+                        tail_limit=min(1 + overlap_bars, 800),
+                        trade_dates=[target_date],
+                        last_trade_date=last_td,
+                        gap_days=1,
+                    )
+                    stats['single_day'] += 1
+                    single_day_codes.append(ts_code)
+                continue
+
+            idx = bisect_right(cal_dates, last_td)
+            missing_dates = cal_dates[idx:]
+            gap_days = len(missing_dates)
+            if gap_days == 0:
+                if not force:
+                    plans[ts_code] = StockFetchPlan(
+                        skip=True,
+                        skip_reason='up_to_date',
+                        last_trade_date=last_td,
+                        gap_days=0,
+                    )
+                    stats['skipped_up_to_date'] += 1
+                else:
+                    plans[ts_code] = StockFetchPlan(
+                        fetch_full=False,
+                        tail_limit=min(1 + overlap_bars, 800),
+                        trade_dates=[target_date],
+                        last_trade_date=last_td,
+                        gap_days=1,
+                    )
+                    stats['single_day'] += 1
+                    single_day_codes.append(ts_code)
+                continue
+
+            if gap_days <= max_gap:
+                plans[ts_code] = StockFetchPlan(
+                    fetch_full=False,
+                    tail_limit=min(gap_days + overlap_bars, 800),
+                    trade_dates=missing_dates,
+                    last_trade_date=last_td,
+                    gap_days=gap_days,
+                )
+            else:
+                plans[ts_code] = StockFetchPlan(
+                    fetch_full=True,
+                    tail_limit=0,
+                    trade_dates=missing_dates,
+                    last_trade_date=last_td,
+                    gap_days=gap_days,
+                )
+                stats['full_fallback'] += 1
+
+            if gap_days == 1:
+                stats['single_day'] += 1
+                single_day_codes.append(ts_code)
+            else:
+                stats['multi_day'] += 1
+                multi_day_codes.append(ts_code)
+                first_missing = missing_dates[0]
+                if min_multi_start is None or first_missing < min_multi_start:
+                    min_multi_start = first_missing
+
+        fund_groups = {
+            'single_day_codes': single_day_codes,
+            'multi_day_codes': multi_day_codes,
+            'min_multi_start': min_multi_start,
+            'initial_codes': initial_codes,
+        }
+        return active_stocks, plans, stats, fund_groups
+
+    def _build_watermark_fundamentals_map(
+        self,
+        fund_groups: Dict[str, Any],
+        target_date: Optional[str],
+    ) -> Dict[str, Dict[str, Any]]:
+        """按单股补齐跨度精准加载基本面股本映射，避免跨季报披露日追补导致换手率置空。
+        注意：base_fundamentals_info.disclosure_date 为 8 位无横线 YYYYMMDD。"""
+        rows: List[Dict[str, Any]] = []
+        single_codes = fund_groups.get('single_day_codes') or []
+        multi_codes = fund_groups.get('multi_day_codes') or []
+        min_multi_start = self._normalize_date_str(fund_groups.get('min_multi_start'))
+        target_norm = self._normalize_date_str(target_date)
+        initial_codes = fund_groups.get('initial_codes') or []
+
+        if single_codes:
+            rows.extend(self.db_conn.fetch_fundamentals_latest(single_codes))
+        if multi_codes:
+            if min_multi_start and target_norm:
+                rows.extend(self.db_conn.fetch_fundamentals_range_with_prev(multi_codes, min_multi_start, target_norm))
+            else:
+                rows.extend(self.db_conn.fetch_fundamentals_latest(multi_codes))
+        if initial_codes:
+            rows.extend(self.db_conn.fetch_fundamentals_all(initial_codes))
+        return build_fundamentals_records_map(rows)
 
     def _match_fundamentals(
         self,
@@ -1771,6 +2146,24 @@ class SyncManager:
             f"- 股票批次大小: {timing.get('stock_batch_size', 1000)}",
             ""
         ]
+
+        wm = result.get('watermark_stats')
+        if wm:
+            lines.extend([
+                "## 水位线增量统计",
+                "",
+                f"- 退市跳过: {wm.get('skipped_delisted', 0)} 只",
+                f"- 北交老号段僵尸码跳过: {wm.get('skipped_bj_legacy', 0)} 只",
+                f"- 已最新跳过: {wm.get('skipped_up_to_date', 0)} 只",
+                f"- 常规单日增量: {wm.get('single_day', 0)} 只",
+                f"- 多日自动追补: {wm.get('multi_day', 0)} 只（其中超窗全量 {wm.get('full_fallback', 0)} 只）",
+                f"- 新股首次建档: {wm.get('initial_stock', 0)} 只",
+            ])
+            backfilled = result.get('backfilled_dates') or {}
+            if backfilled:
+                summary = ', '.join(f"{d}: {n}行" for d, n in sorted(backfilled.items()))
+                lines.append(f"- 历史追补明细: {summary}")
+            lines.append("")
 
         # 批次1（方案 V1.1 §3.1）：失败分类与缺口对账
         failure_counts = result.get('failure_counts') or {}

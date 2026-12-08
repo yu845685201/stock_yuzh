@@ -37,6 +37,88 @@ def lhb_published(as_of: str, now: Optional[datetime] = None) -> bool:
     return str(as_of) != now.strftime('%Y%m%d') or now.time() >= LHB_PUBLISH_TIME
 
 
+def check_veto_readiness(db, as_of: str,
+                         now: Optional[datetime] = None,
+                         expected_limit_up_count: Optional[int] = None,
+                         min_seal_coverage: float = 0.90) -> Dict[str, Any]:
+    """T-13 VETO 输入源就绪度前置校验（Fail-Closed 门控输入）。
+
+    验证四个 VETO / R1 关键过滤输入在锚定日 ``as_of`` 是否有效到位：
+    1. ``announcement_daily``：近 3 日公告计数 > 0（防止减持 VETO 因空表静默失效）；
+    2. ``lhb_detail``：17:30 发布窗后当日行计数 > 0（防止卖一占比 VETO 因空表失效）；
+    3. ``base_financial_report``：业绩表非空（防止业绩暴雷 VETO 因空表失效）；
+    4. ``limit_seal_stats_daily``：当 ``expected_limit_up_count > 0`` 时检查封板覆盖率
+       （>= ``min_seal_coverage``），防止 R1 因 ``open_count is None`` 跳过开板过滤。
+    """
+    as_of_s = str(as_of).replace('-', '')[:8]
+    reasons = []
+    counts: Dict[str, Any] = {}
+
+    def _q_count(sql: str, params: tuple = ()) -> Optional[int]:
+        try:
+            rows = db._query(sql, params) if hasattr(db, '_query') else db.execute_query(sql, params)
+            if not rows:
+                return 0
+            row0 = rows[0]
+            val = next(iter(row0.values())) if isinstance(row0, dict) else row0[0]
+            return int(val or 0)
+        except Exception as e:
+            logger.warning('VETO 就绪校验查询失败: %s', e)
+            return None
+
+    # 1. 近 3 日公告
+    try:
+        end_dt = datetime.strptime(as_of_s, '%Y%m%d')
+        start_s = (end_dt - timedelta(days=2)).strftime('%Y%m%d')
+    except Exception:
+        start_s = as_of_s
+    ann_cnt = _q_count(
+        "SELECT COUNT(*) FROM announcement_daily WHERE ann_date BETWEEN %s AND %s",
+        (start_s, as_of_s))
+    counts['announcement_3d'] = ann_cnt
+    if ann_cnt is None or ann_cnt <= 0:
+        reasons.append(f'近3日公告表为空({start_s}~{as_of_s})，减持VETO无法生效')
+
+    # 2. 龙虎榜（17:30 后要求有行；17:30 前允许未发布但记录状态）
+    lhb_due = lhb_published(as_of_s, now=now)
+    counts['lhb_published'] = lhb_due
+    if lhb_due:
+        lhb_cnt = _q_count(
+            "SELECT COUNT(*) FROM lhb_detail WHERE trade_date = %s", (as_of_s,))
+        counts['lhb_detail'] = lhb_cnt
+        if lhb_cnt is None or lhb_cnt <= 0:
+            reasons.append(f'龙虎榜明细({as_of_s})为空，卖一占比VETO无法生效')
+    else:
+        counts['lhb_detail'] = None
+
+    # 3. 业绩财报（至少存在历史披露记录）
+    fin_cnt = _q_count(
+        "SELECT COUNT(*) FROM base_financial_report WHERE net_profit_yoy IS NOT NULL")
+    counts['financial_report'] = fin_cnt
+    if fin_cnt is None or fin_cnt <= 0:
+        reasons.append('财报净利同比表为空，业绩暴雷VETO无法生效')
+
+    # 4. 封板统计（可选，有涨停家数基准时校验覆盖率）
+    if expected_limit_up_count is not None and expected_limit_up_count > 0:
+        seal_cnt = _q_count(
+            "SELECT COUNT(*) FROM limit_seal_stats_daily WHERE trade_date = %s",
+            (as_of_s,))
+        counts['seal_stats'] = seal_cnt
+        counts['expected_limit_up'] = int(expected_limit_up_count)
+        if seal_cnt is None or seal_cnt / expected_limit_up_count < min_seal_coverage:
+            got = 0 if seal_cnt is None else seal_cnt
+            reasons.append(
+                f'封板统计覆盖不足({got}/{expected_limit_up_count} < {min_seal_coverage:.0%})，R1开板过滤不完整'
+            )
+
+    return {
+        'as_of': as_of_s,
+        'ready': len(reasons) == 0,
+        'reasons': reasons,
+        'counts': counts,
+    }
+
+
 def load_candidate_veto_map(db, as_of: str, rules: Dict[str, Any],
                             now: Optional[datetime] = None) -> Dict[str, list]:
     """VETO 预查：①业绩暴雷（披露约束 C3）②大股东减持 ③龙虎榜卖一占比。

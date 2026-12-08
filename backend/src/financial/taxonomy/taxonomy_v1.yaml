@@ -1,0 +1,683 @@
+# 财报标准科目字典 V1.0（Git 版本化纳管，加载时计算规范化 SHA-256 作为 taxonomy_version）
+schema_version: "taxonomy_v1.0"
+default_currency: "CNY"
+templates:
+  - general
+  - bank
+  - insurance
+  - securities
+
+metrics:
+  # ==================== 资产负债表（instant 时点余额，单位：yuan） ====================
+  cash_funds:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: cash_funds
+    cn_name: 货币资金
+  trading_financial_assets:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 交易性金融资产
+  notes_receivable:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    cn_name: 应收票据
+  accounts_receivable:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, insurance, securities]
+    cn_name: 应收账款
+  notes_and_accounts_receivable:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    core_column: notes_and_accounts_receivable
+    cn_name: 应收票据及应收账款
+  receivables_financing:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    effective_from_year: 2019
+    cn_name: 应收款项融资
+  prepayments:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    cn_name: 预付款项
+  other_receivables:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 其他应收款
+  inventory:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    core_column: inventory
+    cn_name: 存货
+  contract_assets:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    effective_from_year: 2020
+    core_column: contract_assets
+    cn_name: 合同资产
+  total_current_assets:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    cn_name: 流动资产合计
+  long_term_equity_investment:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 长期股权投资
+  fixed_assets:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: fixed_assets
+    cn_name: 固定资产
+  construction_in_progress:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    cn_name: 在建工程
+  right_of_use_assets:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    effective_from_year: 2021
+    cn_name: 使用权资产
+  intangible_assets:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 无形资产
+  goodwill:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: goodwill
+    cn_name: 商誉
+  deferred_tax_assets:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 递延所得税资产
+  total_noncurrent_assets:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    cn_name: 非流动资产合计
+  total_assets:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: total_assets
+    cn_name: 资产总计
+
+  # 金融行业资产负债专用
+  loans_and_advances:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [bank, insurance]
+    cn_name: 发放贷款及垫款
+  customer_deposits:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [bank, insurance]
+    cn_name: 吸收存款
+  agent_trading_securities:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [securities, insurance]
+    cn_name: 代理买卖证券款
+
+  # 负债与权益
+  short_term_borrowings:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    core_column: short_term_borrowings
+    cn_name: 短期借款
+  notes_payable:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    cn_name: 应付票据
+  accounts_payable:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    cn_name: 应付账款
+  notes_and_accounts_payable:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    cn_name: 应付票据及应付账款
+  advances_from_customers:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    core_column: advances_from_customers
+    cn_name: 预收款项
+  contract_liabilities:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    effective_from_year: 2020
+    core_column: contract_liabilities
+    cn_name: 合同负债
+  employee_benefits_payable:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 应付职工薪酬
+  taxes_payable:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 应交税费
+  other_payables:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    cn_name: 其他应付款
+  current_portion_noncurrent_debt:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    core_column: current_portion_noncurrent_debt
+    cn_name: 一年内到期的非流动负债
+  total_current_liabilities:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    cn_name: 流动负债合计
+  long_term_borrowings:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    core_column: long_term_borrowings
+    cn_name: 长期借款
+  bonds_payable:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: bonds_payable
+    cn_name: 应付债券
+  lease_liabilities:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    effective_from_year: 2021
+    core_column: lease_liabilities
+    cn_name: 租赁负债
+  provisions:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 预计负债
+  deferred_income:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    cn_name: 递延收益
+  deferred_tax_liabilities:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 递延所得税负债
+  total_noncurrent_liabilities:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general]
+    cn_name: 非流动负债合计
+  total_liabilities:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: total_liabilities
+    cn_name: 负债合计
+  paid_in_capital:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 实收资本(或股本)
+  other_equity_instruments:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: other_equity_instruments
+    cn_name: 其他权益工具(优先股/永续债)
+  capital_reserve:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 资本公积
+  treasury_shares:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 减:库存股
+  surplus_reserve:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 盈余公积
+  retained_earnings:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 未分配利润
+  equity_parent:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: equity_parent
+    cn_name: 归属于母公司所有者权益合计
+  equity_minority:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 少数股东权益
+  equity_total:
+    statement: balance
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: equity_total
+    cn_name: 所有者权益合计
+
+  # ==================== 利润表（duration 期间累计发生额，单位：yuan） ====================
+  total_operating_revenue:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: total_operating_revenue
+    cn_name: 营业总收入
+  operating_revenue:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: operating_revenue
+    cn_name: 营业收入
+  total_operating_cost:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general]
+    cn_name: 营业总成本
+  operating_cost:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general]
+    core_column: operating_cost
+    cn_name: 营业成本
+  tax_surcharges:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: tax_surcharges
+    cn_name: 税金及附加
+  selling_expense:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general]
+    core_column: selling_expense
+    cn_name: 销售费用
+  admin_expense:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general]
+    core_column: admin_expense
+    cn_name: 管理费用
+  rd_expense:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general]
+    effective_from_year: 2018
+    core_column: rd_expense
+    cn_name: 研发费用
+  finance_expense:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general]
+    core_column: finance_expense
+    cn_name: 财务费用
+  interest_expense:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general]
+    core_column: interest_expense
+    cn_name: 利息费用
+  interest_income:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general]
+    cn_name: 利息收入
+  net_interest_income:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [bank, securities]
+    cn_name: 利息净收入
+  net_fee_commission_income:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [bank, securities]
+    cn_name: 手续费及佣金净收入
+  earned_premium:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [insurance]
+    cn_name: 已赚保费
+  other_income:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 其他收益
+  investment_income:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 投资收益
+  fair_value_change:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 公允价值变动收益
+  credit_impairment_loss:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    effective_from_year: 2019
+    core_column: credit_impairment_loss
+    sign_convention: loss_negative
+    cn_name: 信用减值损失(损失以负号填列)
+  asset_impairment_loss:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: asset_impairment_loss
+    sign_convention: loss_negative
+    cn_name: 资产减值损失(损失以负号填列)
+  operating_profit:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: operating_profit
+    cn_name: 营业利润
+  non_operating_income:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 营业外收入
+  non_operating_expense:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 营业外支出
+  profit_before_tax:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 利润总额
+  income_tax:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 所得税费用
+  net_profit_total:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: net_profit_total
+    cn_name: 净利润
+  net_profit_parent:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: net_profit_parent
+    cn_name: 归属于母公司股东的净利润
+  net_profit_minority:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 少数股东损益
+  net_profit_parent_deducted:
+    statement: income
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: net_profit_parent_deducted
+    cn_name: 扣除非经常性损益后的归母净利润
+  eps_basic:
+    statement: income
+    period_type: ratio
+    unit: yuan_per_share
+    templates: [general, bank, insurance, securities]
+    core_column: eps_basic
+    cn_name: 基本每股收益
+  eps_diluted:
+    statement: income
+    period_type: ratio
+    unit: yuan_per_share
+    templates: [general, bank, insurance, securities]
+    cn_name: 稀释每股收益
+
+  # ==================== 现金流量表（duration 期间累计发生额，单位：yuan） ====================
+  cash_received_sales:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general]
+    core_column: cash_received_sales
+    cn_name: 销售商品、提供劳务收到的现金
+  tax_refunds_received:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general]
+    cn_name: 收到的税费返还
+  operating_cash_inflow_total:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 经营活动现金流入小计
+  cash_paid_suppliers:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general]
+    cn_name: 购买商品、接受劳务支付的现金
+  cash_paid_staff:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 支付给职工以及为职工支付的现金
+  cash_paid_taxes:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 支付的各项税费
+  operating_cash_outflow_total:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 经营活动现金流出小计
+  cfo_net:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: cfo_net
+    cn_name: 经营活动产生的现金流量净额
+  cash_capex:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: cash_capex
+    cn_name: 购建固定资产、无形资产和其他长期资产支付的现金
+  cash_paid_investments:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 投资支付的现金
+  cfi_net:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: cfi_net
+    cn_name: 投资活动产生的现金流量净额
+  cash_received_borrowings:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 取得借款收到的现金
+  cash_debt_repayment:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 偿还债务支付的现金
+  cash_dividend_interest_paid:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 分配股利、利润或偿付利息支付的现金
+  cff_net:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    core_column: cff_net
+    cn_name: 筹资活动产生的现金流量净额
+  fx_effect_cash:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 汇率变动对现金及现金等价物的影响
+  cash_equivalent_net_increase:
+    statement: cashflow
+    period_type: duration
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 现金及现金等价物净增加额
+  cash_equivalent_open:
+    statement: cashflow
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 期初现金及现金等价物余额
+  cash_equivalent_close:
+    statement: cashflow
+    period_type: instant
+    unit: yuan
+    templates: [general, bank, insurance, securities]
+    cn_name: 期末现金及现金等价物余额
+
+  # ==================== 披露比率（小数存储，如 25.3% 存 0.2530） ====================
+  roe_weighted_disclosed:
+    statement: income
+    period_type: ratio
+    unit: ratio_decimal
+    templates: [general, bank, insurance, securities]
+    core_column: roe_weighted_disclosed
+    cn_name: 加权平均净资产收益率(披露值)
+  gross_margin_disclosed:
+    statement: income
+    period_type: ratio
+    unit: ratio_decimal
+    templates: [general]
+    core_column: gross_margin_disclosed
+    cn_name: 销售毛利率(披露值)

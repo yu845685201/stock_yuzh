@@ -38,7 +38,8 @@ from .review_common import (
 logger = logging.getLogger(__name__)
 
 SOURCE_TAG = 'TDX_OFFICIAL'
-AUDIT_DIFF_TOLERANCE = 0.01     # 对拍差异阈值（元）
+AUDIT_DIFF_TOLERANCE = 0.01     # 对拍价格差异阈值（元）
+AUDIT_VOLUME_TOLERANCE = 100    # 对拍成交量差异阈值（股；容忍 1 手零股舍入）
 AUDIT_DIFF_RATE_ALERT = 0.005   # 对拍差异率告警阈值（0.5%）
 ZOMBIE_LOOKBACK_DAYS = 15       # 僵尸码审计回看交易日数
 ZOMBIE_MIN_CONSECUTIVE = 5      # 僵尸码连续定格日数阈值（P0-4）
@@ -87,7 +88,9 @@ class BjKlineManager:
         started = datetime.now()
         result: Dict[str, Any] = {
             'success': False, 'stats': {'rows': 0, 'days': 0, 'unpublished': 0,
-                                        'diff_stocks': 0, 'zombie_stocks': 0},
+                                        'diff_stocks': 0, 'price_diff_stocks': 0,
+                                        'volume_diff_stocks': 0, 'missing_traded_stocks': 0,
+                                        'repair_codes': [], 'zombie_stocks': 0},
             'errors': [], 'blocked': False, 'report_path': None,
         }
         if not self.enabled:
@@ -133,8 +136,20 @@ class BjKlineManager:
             except Exception as e:  # 对拍属辅助动作，失败不阻塞入库主流程
                 logger.warning(f'{ymd} 沪深对拍失败（不阻塞）: {e}')
             result['stats']['diff_stocks'] += len(diffs)
+            result['stats']['price_diff_stocks'] += sum(1 for d in diffs if d.get('kind') == 'price_diff')
+            result['stats']['volume_diff_stocks'] += sum(1 for d in diffs if d.get('kind') == 'volume_diff')
+            result['stats']['missing_traded_stocks'] += sum(
+                1 for d in diffs if d.get('kind') == 'missing' and d.get('traded'))
             audit_rows.extend(diffs)
 
+        repair_codes = sorted({
+            d['ts_code'] for d in audit_rows
+            if d.get('ts_code') and (
+                d.get('kind') in ('price_diff', 'volume_diff')
+                or (d.get('kind') == 'missing' and d.get('traded'))
+            )
+        })
+        result['stats']['repair_codes'] = repair_codes
         result['stats']['rows'] = total_rows
         result['stats']['days'] = len(dates) - unpublished
         result['stats']['unpublished'] = unpublished
@@ -279,46 +294,21 @@ class BjKlineManager:
         return validate_bj_stock_code(code6)
 
     def _audit_cross_check(self, package: List[Dict[str, Any]], ymd: str) -> List[Dict[str, Any]]:
-        """沪深对拍：包内股票行 vs 库内当日 raw_close。
+        """沪深对拍：包内股票行 vs 库内当日 raw_close 与 volume。
 
-        规则（§2.6）：raw_close 差异 > 0.01 元、或包内有价而库内缺失 → 计入差异清单。
-        只对股票段（sh 60/68、sz 00/30）逐条比对——cod 同时含指数/债券/基金等
-        非股票条目，全量逐条对拍会产生海量假"缺失"。库内当日无任何行视为
-        「日K未同步」，不逐股罗列缺失。键为 (市场, 代码)——sh 包内上证指数
-        000001 与 sz 平安银行 000001 同码，裸键会撞车。
+        规则（§2.6 + 盘后对账增强）：
+        - raw_close 差异 > 0.01 元 → kind='price_diff'；
+        - volume 差异 > 100 股（1 手容差，仅包内有成交且 DB 返回了 volume 列时校验）→ kind='volume_diff'；
+        - 包内有价而库内缺失（或 raw_close 为 NULL）→ kind='missing'（带 traded=volume>0&amount>0 标记）。
+        只对股票段（sh 60/68、sz 00/30）逐条比对——cod 同时含指数/债券/基金等非股票条目。
+        库内当日无任何行视为「日K未同步」，不逐股罗列缺失。键为 (市场, 代码)。
         """
-        db_closes = {
-            (str(r['ts_code']).split('.')[0], str(r['stock_code'])): r['raw_close']
-            for r in self.db.fetch_all(
-                "SELECT ts_code, stock_code, raw_close FROM his_kline_day "
-                "WHERE trade_date = %s", (ymd,))
-        }
-        if not db_closes:
+        db_rows = self.db.fetch_all(
+            "SELECT ts_code, stock_code, raw_close, volume, amount FROM his_kline_day "
+            "WHERE trade_date = %s", (ymd,))
+        if not db_rows:
             logger.info(f'{ymd} 库内无沪深日K（未同步？），对拍仅记录"库内缺失"总数')
-        diffs: List[Dict[str, Any]] = []
-        for item in package:
-            market = item.get('market')
-            if market not in _AUDIT_STOCK_PREFIXES:
-                continue
-            code = item['code']
-            if not code.startswith(_AUDIT_STOCK_PREFIXES[market]):
-                continue  # 指数/债券/基金等非股票条目
-            pkg_close = float(item['close'])
-            db_close = db_closes.get((market, code))
-            if db_close is None:
-                if db_closes:
-                    # 库内缺失：多为停牌缺行/当日未上市（批量回补时未上市股会逐日重复计入）
-                    diffs.append({'date': ymd, 'kind': 'missing', 'code': code,
-                                  'name': item.get('name') or '', 'market': market,
-                                  'pkg_close': pkg_close, 'db_close': None, 'diff': None})
-                continue
-            db_close = float(db_close)
-            if abs(pkg_close - db_close) > AUDIT_DIFF_TOLERANCE:
-                diffs.append({'date': ymd, 'kind': 'price_diff', 'code': code,
-                              'name': item.get('name') or '', 'market': market,
-                              'pkg_close': pkg_close, 'db_close': db_close,
-                              'diff': round(pkg_close - db_close, 4)})
-        return diffs
+        return audit_kline_against_package(package, db_rows, ymd, include_bj=False)
 
     def _audit_zombie_codes(self) -> List[str]:
         """僵尸码审计（P0-4）：北交所近窗行跑连续定格检测"""
@@ -355,12 +345,15 @@ class BjKlineManager:
         """
         stats = result['stats']
         price_diffs = [d for d in diffs if d.get('kind') == 'price_diff']
-        missing = [d for d in diffs if d.get('kind') != 'price_diff']
+        volume_diffs = [d for d in diffs if d.get('kind') == 'volume_diff']
+        missing_traded = [d for d in diffs if d.get('kind') == 'missing' and d.get('traded')]
+        missing_untraded = [d for d in diffs if d.get('kind') == 'missing' and not d.get('traded')]
         lines = [
             f'- 数据日期：{last_date}；同步交易日 {stats["days"]} 天，'
             f'北交所入库 {stats["rows"]} 行，包未发布跳过 {stats["unpublished"]} 天',
-            f'- 对拍差异：价格差异 {len(price_diffs)} 条 / 库内缺失 {len(missing)} 条'
-            f'（停牌缺行、未上市新股属已知口径）；僵尸码疑似：{len(zombies)}',
+            f'- 对拍差异：价格差异 {len(price_diffs)} 条 / 成交量差异(>100股) {len(volume_diffs)} 条 / '
+            f'有成交缺失 {len(missing_traded)} 条 / 无成交缺失 {len(missing_untraded)} 条；'
+            f'僵尸码疑似：{len(zombies)}',
             '',
         ]
 
@@ -393,14 +386,34 @@ class BjKlineManager:
                 lines.append(f"| {d.get('date', '-')} | {d['market']} | {d['code']} | {d['name']} "
                              f"| {d['pkg_close']} | {d['db_close']} | {d['diff']} |")
             lines.append('')
-        if missing:
-            lines += ['## 库内缺失（已知口径，不计差异率）', '',
+        if volume_diffs:
+            lines += ['## 成交量差异明细（> 100 股，前 50 条）', '',
+                      '| 交易日 | 市场 | 代码 | 名称 | 包 volume(股) | 库 volume(股) | 差值 |',
+                      '|---|---|---|---|---|---|---|']
+            for d in volume_diffs[:50]:
+                lines.append(f"| {d.get('date', '-')} | {d['market']} | {d['code']} | {d['name']} "
+                             f"| {d.get('pkg_volume')} | {d.get('db_volume')} | {d.get('vol_diff')} |")
+            if len(volume_diffs) > 50:
+                lines.append(f'…（其余 {len(volume_diffs) - 50} 条略）')
+            lines.append('')
+        if missing_traded:
+            lines += ['## 有成交缺失明细（建议 reconcile-review-day 补采，前 50 条）', '',
+                      '| 交易日 | 市场 | 代码 | 名称 | 包 close | 包 volume(股) |',
+                      '|---|---|---|---|---|---|']
+            for d in missing_traded[:50]:
+                lines.append(f"| {d.get('date', '-')} | {d['market']} | {d['code']} | {d['name']} "
+                             f"| {d['pkg_close']} | {d.get('pkg_volume')} |")
+            if len(missing_traded) > 50:
+                lines.append(f'…（其余 {len(missing_traded) - 50} 条略）')
+            lines.append('')
+        if missing_untraded:
+            lines += ['## 无成交/停牌缺失（已知口径，不计差异率）', '',
                       '| 交易日 | 市场 | 代码 | 名称 | 包 close |', '|---|---|---|---|---|']
-            for d in missing[:30]:
+            for d in missing_untraded[:30]:
                 lines.append(f"| {d.get('date', '-')} | {d['market']} | {d['code']} "
                              f"| {d['name']} | {d['pkg_close']} |")
-            if len(missing) > 30:
-                lines.append(f'…（其余 {len(missing) - 30} 条略）')
+            if len(missing_untraded) > 30:
+                lines.append(f'…（其余 {len(missing_untraded) - 30} 条略）')
             lines.append('')
         if zombies:
             lines.append('## 疑似僵尸码（P0-4，连续 ≥5 日无成交且价格定格）')
@@ -425,6 +438,105 @@ class BjKlineManager:
                             else f'- 耗时：{duration:.0f} 秒')
         report_lines.append('')
         return _write_audit_markdown(report_lines, last_date)
+
+
+def audit_kline_against_package(
+    package: List[Dict[str, Any]],
+    db_rows: List[Dict[str, Any]],
+    ymd: str,
+    include_bj: bool = False,
+    price_tol: float = AUDIT_DIFF_TOLERANCE,
+    volume_tol: int = AUDIT_VOLUME_TOLERANCE,
+) -> List[Dict[str, Any]]:
+    """纯函数：盘后包 A 股股票条目 vs 库内 his_kline_day 逐股对拍。
+
+    检测三类差异：
+    - kind='missing'：包内股票库内无行（或库内 raw_close 为 NULL）；traded=True 表示包内 volume>0 且 amount>0。
+    - kind='price_diff'：|包 close - 库 raw_close| > price_tol。
+    - kind='volume_diff'：包内有成交且 DB 行含 volume 列时，库 volume 为空或 |包 volume - 库 volume| > volume_tol。
+    """
+    db_map: Dict[tuple, Dict[str, Any]] = {}
+    for r in db_rows or []:
+        ts_code = str(r.get('ts_code') or '')
+        market = ts_code.split('.')[0] if '.' in ts_code else ''
+        code = str(r.get('stock_code') or (ts_code.split('.')[1] if '.' in ts_code else ''))
+        if market and code:
+            db_map[(market, code)] = r
+
+    diffs: List[Dict[str, Any]] = []
+    for item in package or []:
+        market = item.get('market')
+        code = str(item.get('code') or '').strip()
+        if market in _AUDIT_STOCK_PREFIXES:
+            if not code.startswith(_AUDIT_STOCK_PREFIXES[market]):
+                continue  # 指数/债券/基金等非股票条目
+        elif include_bj and market == 'bj':
+            if code[:3] in _BJ_NON_STOCK_PREFIXES:
+                continue
+            try:
+                code = validate_bj_stock_code(code)
+            except ValueError:
+                continue
+        else:
+            continue
+
+        ts_code = f'{market}.{code}'
+        pkg_close = float(item['close'])
+        pkg_vol = int(item.get('volume') or 0)
+        pkg_amt = float(item.get('amount') or 0.0)
+        traded = pkg_vol > 0 and pkg_amt > 0
+
+        db_row = db_map.get((market, code))
+        if db_row is None:
+            if db_map:
+                diffs.append({
+                    'date': ymd, 'kind': 'missing', 'ts_code': ts_code,
+                    'code': code, 'name': item.get('name') or '', 'market': market,
+                    'traded': traded, 'pkg_close': pkg_close, 'db_close': None,
+                    'diff': None, 'pkg_volume': pkg_vol, 'pkg_amount': pkg_amt,
+                })
+            continue
+
+        db_raw_close = db_row.get('raw_close')
+        if db_raw_close is None:
+            diffs.append({
+                'date': ymd, 'kind': 'missing', 'reason': 'raw_close_null',
+                'ts_code': ts_code, 'code': code, 'name': item.get('name') or '',
+                'market': market, 'traded': traded, 'pkg_close': pkg_close,
+                'db_close': None, 'diff': None, 'pkg_volume': pkg_vol, 'pkg_amount': pkg_amt,
+            })
+        else:
+            db_close_f = float(db_raw_close)
+            if abs(pkg_close - db_close_f) > price_tol:
+                diffs.append({
+                    'date': ymd, 'kind': 'price_diff', 'ts_code': ts_code,
+                    'code': code, 'name': item.get('name') or '', 'market': market,
+                    'traded': traded, 'pkg_close': pkg_close, 'db_close': db_close_f,
+                    'diff': round(pkg_close - db_close_f, 4), 'pkg_volume': pkg_vol,
+                })
+
+        if 'volume' in db_row and traded:
+            db_vol = db_row.get('volume')
+            if db_vol is None:
+                diffs.append({
+                    'date': ymd, 'kind': 'volume_diff', 'ts_code': ts_code,
+                    'code': code, 'name': item.get('name') or '', 'market': market,
+                    'traded': traded, 'pkg_close': pkg_close,
+                    'db_close': float(db_raw_close) if db_raw_close is not None else None,
+                    'pkg_volume': pkg_vol, 'db_volume': None, 'vol_diff': None,
+                })
+            else:
+                db_vol_f = float(db_vol)
+                if abs(pkg_vol - db_vol_f) > volume_tol:
+                    diffs.append({
+                        'date': ymd, 'kind': 'volume_diff', 'ts_code': ts_code,
+                        'code': code, 'name': item.get('name') or '', 'market': market,
+                        'traded': traded, 'pkg_close': pkg_close,
+                        'db_close': float(db_raw_close) if db_raw_close is not None else None,
+                        'pkg_volume': pkg_vol, 'db_volume': int(round(db_vol_f)),
+                        'vol_diff': int(pkg_vol - round(db_vol_f)),
+                    })
+    return diffs
 
 
 def _write_audit_markdown(lines: List[str], last_date: str) -> str:

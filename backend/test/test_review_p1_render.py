@@ -116,7 +116,7 @@ class TestSentimentCriteria:
         out_ice = _agg_cfg(True)._sentiment_cycle(
             {'max_streak': 1, 'burst_rate': 0.55, 'premium_mean': 3.38}, '20261023')
         assert out_ice['position'] == '冰点'
-        assert '炸板率55.0%≥0.5%' in ''.join(out_ice['basis'])
+        assert '炸板率55.0%≥50.0%' in ''.join(out_ice['basis'])
         out_none = _agg_cfg(True)._sentiment_cycle(
             {'max_streak': 6, 'burst_rate': None, 'premium_mean': None}, '20261023')
         vals = ' | '.join(c['values'] for c in out_none['criteria'])

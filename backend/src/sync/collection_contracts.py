@@ -302,6 +302,9 @@ def entry_to_partition_result(entry: Dict[str, Any], dataset: str, market: str,
             reason_codes.append(REASON_RATE_LIMITED)
         else:
             reason_codes.append(REASON_SOURCE_STALE)
+    elif entry.get('not_due'):
+        status = PartitionStatus.NOT_DUE
+        reason_codes.append(REASON_NOT_PUBLISHED_YET)
     else:  # 跳过
         detail_l = detail or ''
         if '日K' in detail_l or '门控' in detail_l or '依赖' in detail_l:
