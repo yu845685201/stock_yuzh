@@ -1,0 +1,5 @@
+version: review-v1.2
+static_attributes: [股权激励, 融资融券, 专精特新, 沪股通, 深股通]
+negative_performance: [业绩预降, 续亏, 预亏, 业绩下降]
+positive_performance: [业绩预升, 扭亏, 预增]
+# Tags alone never prove a dated catalyst; require verified event evidence.

@@ -870,15 +870,16 @@ def review_group():
 @click.option('--output-dir', default=None, help='输出目录（覆盖配置 review.output_dir）')
 @click.option('--allow-partial', is_flag=True, default=False,
               help='L0 核心数据未就绪时允许输出带 BLOCKED 警示的排查草稿（不写缓存与预测表）')
+@click.option('--publication-mode', type=click.Choice(['legacy','shadow','versioned']), default='legacy', show_default=True)
 @click.pass_context
-def review_generate(ctx, as_of, output_dir, allow_partial):
+def review_generate(ctx, as_of, output_dir, allow_partial, publication_mode):
     """生成每日复盘报告（MD+HTML；取数→就绪度门禁→六维聚合→渲染→落盘）"""
     from src.review import ReviewReportGenerator
     click.echo(f"开始生成复盘报告（as_of={as_of or '库内最新交易日'}, allow_partial={allow_partial}）...")
     generator = ReviewReportGenerator(ctx.obj['config_manager'])
     try:
         result = generator.generate(as_of=as_of, output_dir=output_dir,
-                                    allow_partial=allow_partial)
+                                    allow_partial=allow_partial, publication_mode=publication_mode)
     except ValueError as e:
         click.echo(f"\n✗ 生成失败: {e}")
         sys.exit(1)
@@ -941,9 +942,19 @@ def _run_digest_gate_check(config_manager, as_of: str, html_path: str,
               help='跳过内嵌结构与 HTML 洁净度门禁（仅排障调试使用）')
 @click.option('--strict-check', is_flag=True, default=False,
               help='存在数字/语汇 WARN 时同样返回非零退出码')
+@click.option('--batch', 'batch_id', default=None, help='封存量化批次ID（V1.2，强制执行发布门禁）')
 @click.pass_context
-def review_digest(ctx, as_of, interpretation, output_dir, skip_check, strict_check):
+def review_digest(ctx, as_of, interpretation, output_dir, skip_check, strict_check, batch_id):
     """生成图文并茂复盘解读 HTML（SVG 图表+解读文本，默认自动串联强校验门禁）"""
+    if batch_id:
+        if skip_check:
+            raise click.UsageError('--batch cannot bypass publication gates')
+        if not interpretation:
+            raise click.UsageError('--batch requires --interpretation')
+        from src.review.publication import ReviewPublicationService
+        result = ReviewPublicationService(ctx.obj['config_manager'], output_dir).digest(batch_id, interpretation)
+        click.echo(f"✓ 图文封存：{result['batch_id']} {result['html_path']}")
+        return
     from src.review.digest import build_digest
     click.echo(f"开始生成复盘解读 HTML（as_of={as_of or '库内最新交易日'}）...")
     try:
@@ -974,7 +985,8 @@ def review_digest(ctx, as_of, interpretation, output_dir, skip_check, strict_che
 
 
 @review_group.command('check-digest')
-@click.option('--as-of', required=True, help='锚定日 yyyyMMdd')
+@click.option('--as-of', required=False, help='锚定日 yyyyMMdd')
+@click.option('--batch', 'batch_id', default=None)
 @click.option('--interpretation', 'interpretation', default=None,
               help='解读文本 md 路径（缺省取 <output_dir>/daily_review_<锚定日>_digest_note.md）')
 @click.option('--output-dir', default=None, help='报告目录（覆盖配置 review.output_dir）')
@@ -982,8 +994,22 @@ def review_digest(ctx, as_of, interpretation, output_dir, skip_check, strict_che
               help='从当日 daily_review CSV 与六维报告提取三条机器底稿事实行')
 @click.option('--strict', is_flag=True, default=False, help='存在 WARN 时返回退出码 1')
 @click.pass_context
-def review_check_digest(ctx, as_of, interpretation, output_dir, print_facts, strict):
+def review_check_digest(ctx, as_of, interpretation, output_dir, print_facts, strict, batch_id):
     """独立执行 digest 结构规则、三链数字白名单与 HTML 洁净度门禁校验"""
+    if batch_id:
+        from src.review.publication import ReviewPublicationService
+        from src.review.semantic_checks import fixed_fact_markdown
+        service=ReviewPublicationService(ctx.obj['config_manager'], output_dir)
+        if print_facts:
+            row,_=service._quant(batch_id)
+            click.echo(fixed_fact_markdown(row['facts']))
+        else:
+            result=service.check_digest(batch_id)
+            click.echo(result)
+            if not result['passed']:raise click.ClickException('Semantic gate failed')
+        return
+    if not as_of:
+        raise click.UsageError('Specify --as-of or --batch')
     from pathlib import Path
     cfg = ctx.obj['config_manager'].load_config()
     repo_root = Path(__file__).resolve().parents[3]
@@ -1657,3 +1683,72 @@ review_commands = [
     sync_option_daily,
     sync_north_flow_detail,
 ]
+
+
+@review_group.command('publication-status')
+@click.option('--as-of',required=True)
+@click.pass_context
+def review_publication_status(ctx,as_of):
+    """读取首发、阅读入口与封存证据健康状态。"""
+    from src.review.publication import ReviewPublicationService
+    from src.review.input_evidence import canonical
+    service=ReviewPublicationService(ctx.obj['config_manager'])
+    first=service.db.get_original_first_batch(as_of)
+    current=service.db.get_current_review_batch(as_of)
+    def summary(row):
+        if not row:return None
+        fields=('batch_id','anchor_date','kind','status','is_original_first','is_current','qualified_at','quant_sealed_at','digest_sealed_at','publication_eligibility')
+        result={key:row.get(key) for key in fields}
+        result['completeness']=(row.get('artifact_manifest') or {}).get('completeness')
+        result['replay_capability']=(row.get('input_manifest') or {}).get('replay_capability')
+        try:
+            service._quant(row['batch_id'])
+            result['artifact_health']='AVAILABLE'
+        except Exception as error:
+            result['artifact_health']='UNAVAILABLE'
+            result['reason']=str(error)
+        return result
+    click.echo(canonical({'first':summary(first),'current':summary(current)}).decode())
+
+
+@review_group.command('replay')
+@click.option('--batch','batch_id',default=None)
+@click.option('--fixture',default=None,type=click.Path(exists=True))
+@click.pass_context
+def review_replay(ctx,batch_id,fixture):
+    """断库重放已封存输入，拒绝使用当前业务数据补缺。"""
+    if bool(batch_id)==bool(fixture):raise click.UsageError('Specify exactly one of --batch or --fixture')
+    if fixture:
+        from src.review.diagnostic_fixture import replay_fixture
+        click.echo(replay_fixture(fixture))
+    else:
+        from src.review.publication import ReviewPublicationService
+        click.echo(ReviewPublicationService(ctx.obj['config_manager']).replay(batch_id))
+
+
+@review_group.command('verify')
+@click.option('--through',default=None,help='评价截至交易日 yyyyMMdd')
+@click.pass_context
+def review_verify(ctx,through):
+    """按原始首发冻结样本追加到期的多周期核验。"""
+    from src.review.publication import ReviewPublicationService
+    click.echo(ReviewPublicationService(ctx.obj['config_manager']).verify(through))
+
+
+@review_group.command('resume')
+@click.option('--batch','batch_id',required=True)
+@click.pass_context
+def review_resume(ctx,batch_id):
+    """恢复量化文件已封存而数据库未提交的批次，重新判定截止。"""
+    from src.review.publication import ReviewPublicationService
+    click.echo(ReviewPublicationService(ctx.obj['config_manager']).resume_quant(batch_id))
+
+
+@review_group.command('export-fixture')
+@click.option('--as-of',required=True)
+@click.option('--output-dir',required=True,type=click.Path())
+@click.pass_context
+def review_export_fixture(ctx,as_of,output_dir):
+    """只读导出历史研究重建夹具，不追认正式首发。"""
+    from src.review.diagnostic_fixture import export_fixture
+    click.echo(export_fixture(ctx.obj['config_manager'],as_of,output_dir))

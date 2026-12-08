@@ -231,7 +231,7 @@ class ReviewAggregator:
     #: v22：防失真与数据指纹缓存（2026-12-06 T-11~T-14）——ETF 同日共同基金交集防单边相减、
     #:      ADX/量价锚强校验 trade_date==as_of、A-H/外围/宏观/期权/估值防前视与陈旧降级、
     #:      VETO Fail-Closed 门禁与输入数据指纹键缓存
-    AGG_CACHE_VERSION = 'v22-20261206'
+    AGG_CACHE_VERSION = 'v23-20261208'
 
     def _compute_data_fingerprint(self, as_of: str) -> str:
         """T-14：基于关键输入表记录数与最新更新时间戳 + 对账报告 mtime 生成 10 位指纹。
@@ -296,7 +296,11 @@ class ReviewAggregator:
              market_env, sentiment, sector, movers, fundamentals,
              cross_check, data_fingerprint} 各键为 AggregationResult 或原始 dict。
         """
-        fp = self._compute_data_fingerprint(as_of)
+        if getattr(self.reader, 'publication_mode', None) == 'versioned':
+            use_cache = False
+            fp = 'CAPTURED_INPUTS'
+        else:
+            fp = self._compute_data_fingerprint(as_of)
         cache_file = self._agg_cache_path(as_of, fp) if use_cache else None
         if cache_file is not None and cache_file.exists():
             try:
@@ -337,7 +341,7 @@ class ReviewAggregator:
 
         panel = annotate_panel(df)
         # 新股上市首日不判定（与链模块口径对齐；北交所 N 前缀兜底）
-        list_dates = {s.ts_code: s.list_date for s in self.reader.load_stock_universe()}
+        list_dates = {s.ts_code: s.list_date for s in self.reader.load_stock_universe(as_of=as_of)}
         # P0-2：注册制次新前 5 交易日（北交所首日）不判定、不计分母
         panel = suppress_no_limit_window(panel, list_dates)
         cs_today = cross_section_at(panel, as_of)
@@ -424,6 +428,12 @@ class ReviewAggregator:
         # 首页、正文与 meta 共用同一对象
         from .coverage import coverage_facts
         out['coverage'] = coverage_facts(as_of, cs_today)
+        from .sparkline_data import _sparkline_series
+        from .market_state import build_market_state
+        from .evidence_quality import evaluate_evidence_quality
+        out['sparkline_series'] = _sparkline_series(self.reader, as_of)
+        out['market_state'] = build_market_state(out)
+        out['evidence_quality'] = evaluate_evidence_quality(out)
         return out
 
     # ------------------------------------------------------------------ 维度1
@@ -1590,6 +1600,12 @@ class ReviewAggregator:
             value = metrics.get(key)
             if isinstance(value, (int, float)) or value is None:
                 out[key] = {'value': value, 'pct': _pct(idx, value), 'n': len(hist)}
+                if key in ('max_streak', 'limit_up_count') and value is not None:
+                    vals = [float(r[idx]) for r in hist if r[idx] is not None]
+                    if vals:
+                        out[key].update(q_lower=sum(v < value for v in vals) / len(vals),
+                            q_upper=sum(v <= value for v in vals) / len(vals),
+                            tie_count=sum(v == value for v in vals), sample_days=len(vals))
         return out
 
     def _sentiment_quantile_calibration(self, as_of: Optional[str],
@@ -1708,9 +1724,8 @@ class ReviewAggregator:
         except Exception as e:  # pragma: no cover - 分位异常不拖垮主判据
             logger.warning(f'情绪分位标定失败: {e!r}')
             q_calib, q_cycle, q_basis = {}, '数据不足', [f'分位计算异常: {e!r}']
-        divergence = (q_cycle in ('高潮', '冰点', '退潮')
-                      and cycle in ('高潮', '冰点', '退潮')
-                      and q_cycle != cycle)
+        valid_states = {'高潮', '冰点', '退潮', '回暖/震荡'}
+        divergence = q_cycle in valid_states and cycle in valid_states and q_cycle != cycle
         # V4.3 B2：距最近定位判据（仅回暖/震荡——即高潮/冰点/退潮均未命中；
         # 同量纲比较只取溢价均值 pct 差，跨量纲高度/炸板率不比）。给"中性偏多"
         # 倾向一个可检验的钩子（次日 V3 直接验证）；数值缺失为 None 不硬造。
@@ -1872,9 +1887,15 @@ class ReviewAggregator:
         if not prev_date:
             return AggregationResult(available=False, reason='无前一交易日')
         try:
-            rows = self.db._query(
-                "SELECT payload FROM review_prediction_daily WHERE trade_date = %s",
-                (prev_date,))
+            if getattr(self.reader, 'publication_mode', None) == 'versioned':
+                rows = self.db._query(
+                    "SELECT predictions,batch_id FROM review_batch WHERE anchor_date=%s AND is_original_first=TRUE "
+                    "AND status IN ('QUANT_SEALED','PUBLISHED') AND qualified_at<=cutoff_at "
+                    "AND artifact_manifest->>'publication_contract_version'='v1.2' "
+                    "AND input_manifest->>'replay_capability'='REPLAYABLE'", (prev_date,))
+            else:
+                rows = self.db._query(
+                    "SELECT payload FROM review_prediction_daily WHERE trade_date = %s", (prev_date,))
         except Exception as e:
             return AggregationResult(available=False, reason=f'预测表读取失败: {e}',
                                      data={'prev_date': prev_date})
@@ -1892,6 +1913,8 @@ class ReviewAggregator:
             verified = _verifier.verify_predictions(payload, prev_date, cs_today,
                                                     metrics, self.db, name2code)
             verified['rolling'] = _verifier.rolling_stats(as_of, verified, self.db)
+            if getattr(self.reader, 'publication_mode', None) == 'versioned':
+                verified['prediction_batch_id'] = rows[0][1]
             verified['sentiment_prev'] = payload.get('sentiment') or {}
             return AggregationResult(data=verified)
         except Exception as e:
@@ -1939,6 +1962,30 @@ class ReviewAggregator:
                 'snapshot_only': bool(membership['snapshot_only']),
                 'window': [last6[0], last6[-1]],
             }
+        if industry_map:
+            from .sector_persistence import freeze_sector_leaders, relative_persistence
+            days10 = self._last_n_dates(as_of, 10)
+            members10 = self._industry_membership_by_session(days10)
+            rows10 = industry_returns(panel, members10['by_session'], days10, source_map=self.industry_source_map(as_of), include_raw=True)
+            valid_panel = panel[panel['trade_date'].isin(days10)].copy()
+            valid_panel = valid_panel[(pd.to_numeric(valid_panel['volume'], errors='coerce') > 0)]
+            benchmark = valid_panel.groupby('trade_date')['change_rate'].mean().to_dict()
+            data['persistence'] = [dict(industry=r['industry'], **relative_persistence(
+                r.get('daily_raw') or {x['date']: x['ret_pct'] for x in r['daily'] if x is not None}, benchmark, days10),
+                membership_basis='CURRENT_SNAPSHOT_APPROX' if members10['snapshot_only'] else 'AS_OF_MEMBERSHIP') for r in rows10]
+            frozen = {}
+            for industry in sorted(set(industry_map.values())):
+                rows = [{'ts_code': row['ts_code'], 'pct_chg': row.get('change_rate'), 'amount': row.get('amount')}
+                        for row in cs_today.to_dict('records') if industry_map.get(row['ts_code']) == industry]
+                frozen[industry] = freeze_sector_leaders(as_of, rows, industry)
+            data['frozen_leader_cohorts'] = frozen
+            from .sector_persistence import flow_persistence
+            try:
+                flow_rows = self.reader._query('SELECT trade_date,ts_code,big_net_amt,calib_note FROM money_flow_daily WHERE trade_date >= %s AND trade_date <= %s', (days10[-5],as_of)) if len(days10)>=5 else []
+            except Exception:
+                flow_rows = []
+            flows=flow_persistence(flow_rows,members10['by_session'],days10[-5:])
+            for row in data['persistence']:row.update(flows.get(row['industry'],{}))
         # N3（2026-10-04）：申万二级行业 Top10 子表（THS 快照口径）
         l2_map = self._industry_l2_map(as_of)
         if l2_map:
@@ -1947,6 +1994,8 @@ class ReviewAggregator:
             data['limit_up_clusters'] = self._limit_up_clusters(cs_today, concept_map)
         # 四期方案 §3：头部题材集中度 + 题材跨日事件树
         exclude = ((self.config.get('review') or {}).get('theme_exclude_concepts')) or []
+        from .event_evidence import classify_tag
+        data['tag_classification'] = {str(r.get('concept') or r.get('name') or ''): classify_tag(str(r.get('concept') or r.get('name') or '')) for r in data.get('limit_up_clusters', [])}
         data['theme_concentration'] = _theme_concentration(
             data.get('limit_up_clusters') or [], cs_today, exclude)
         # §4.2（2026-11-24 第二轮）：昨日概念关系单独时点取数——题材承接的
@@ -2466,6 +2515,17 @@ class ReviewAggregator:
         return AggregationResult(data={'counts': counts, 'samples': samples,
                                        'total': len(rows)})
 
+    def _shared_long_panel(self, as_of):
+        from .indicator_panel import panel_window_start, PANEL_COLUMNS
+        cached = getattr(self, '_long_panel', None)
+        if cached is None or cached[0] != as_of:
+            start = panel_window_start(self.reader, as_of)
+            if start is None:
+                raise ValueError('交易日历不足长窗口')
+            panel = self.reader.load_kline(list(dict.fromkeys(PANEL_COLUMNS + ['low', 'is_st', 'raw_close'])), as_of, start_date=start)
+            self._long_panel = (as_of, start, panel)
+        return self._long_panel[1:]
+
     def _aggregate_indicators(self, as_of: str) -> AggregationResult:
         """技术指标状态（P0-1 §3.1.7）：522d 面板复算七模块 + 交叉榜。
 
@@ -2486,7 +2546,7 @@ class ReviewAggregator:
                 return AggregationResult(
                     available=False,
                     reason='交易日历不足 522 日，无法满足指标 warmup')
-            panel = load_indicator_panel(self.reader, as_of, start)
+            start, panel = self._shared_long_panel(as_of)
             if panel.empty:
                 return AggregationResult(available=False, reason='指标面板窗口内无日K数据')
             states = compute_indicator_states(panel, as_of)
@@ -2496,6 +2556,7 @@ class ReviewAggregator:
         if states.empty:
             return AggregationResult(available=False, reason='指标面板为空')
         data = summarize_indicator_states(states, self.volume_surge_min, self.top_n)
+        data['stock_states'] = states.to_dict(orient='records')
         data['window_start'] = start
         parity = self._indicator_parity(states, as_of)
         if parity is not None:
@@ -2528,21 +2589,24 @@ class ReviewAggregator:
             if start is None:
                 return AggregationResult(available=False,
                                          reason=f'交易日历不足 {CHAN_WINDOW_DAYS} 日')
-            panel = self.reader.load_kline(['stock_name', 'low', 'is_st'],
-                                           as_of, start_date=start)
+            _, panel = self._shared_long_panel(as_of)
+            panel = panel[(panel['trade_date'] >= start) & (panel['trade_date'] <= as_of)]
             if panel.empty:
                 return AggregationResult(available=False, reason='缠论面板窗口内无日K数据')
             min_coverage = float((self.config.get('chan') or {})
                                  .get('min_coverage', DEFAULT_MIN_COVERAGE))
             window_td = self.reader.trading_days(as_of, start)
             list_dates = {s.ts_code: (s.list_date or '') for s in
-                          self.reader.load_stock_universe()}
+                          self.reader.load_stock_universe(as_of=as_of)}
             items: List[Dict[str, Any]] = []
             for code, g in panel.groupby('ts_code', sort=False):
+                from ..chan.input_contract import prepare_chan_input
+                prepared = prepare_chan_input(g, as_of, window_td, list_dates.get(code))
+                g = prepared.frame
                 # 次新股按上市日起算应含K数（上市晚 ≠ 缺日）
                 eff_start = max(start, list_dates.get(code) or start)
                 idx = bisect_left(window_td, eff_start)
-                expected = len(window_td) - idx
+                expected = prepared.expected_bars
                 status, hit, flag = scan_stock_anchor(
                     g, as_of, expected_bars=expected or None,
                     min_coverage=min_coverage)
@@ -2563,6 +2627,7 @@ class ReviewAggregator:
                               if _close_last is not None and pd.notna(_close_last)
                               else None),
                     'stop': round(hit.stop_price, 2),
+                    'invalidation_raw': (float(hit.stop_price) * float(g['raw_close'].iloc[-1]) / float(_close_last) if 'raw_close' in g and pd.notna(g['raw_close'].iloc[-1]) and float(g['raw_close'].iloc[-1])>0 and _close_last is not None and float(_close_last)>0 else None),
                     'trigger_low': round(hit.trigger_low, 2),
                     'zg': round(hit.zg, 2),
                     'zd': round(hit.zd, 2),
@@ -2573,7 +2638,7 @@ class ReviewAggregator:
             items.sort(key=lambda x: (0 if x['kind'] == '一买' else 1,
                                       x['divergence'] if x['divergence'] is not None else 9.99))
             data: Dict[str, Any] = {'items': items, 'count': len(items),
-                                    'window_start': start}
+                                    'window_start': start, 'formula_version': 'chan-520-asof-v1.2'}
             parity = self._chan_parity(items, as_of)
             if parity is not None:
                 data['parity'] = parity
@@ -2726,6 +2791,7 @@ class ReviewAggregator:
             return {'sample': int(len(s)),
                     **{f'p{int(q * 100)}': _f(s.quantile(q)) for q in qs}}
 
+        from .financial_view import summarize_reasons
         pe_pct = _quant([d.pe_percentile for d in valuation_map.values()])
         digest_years = _quant([d.digestion_years for d in valuation_map.values()])
         annualized = _quant([d.annualized_pe for d in valuation_map.values()
@@ -2744,6 +2810,8 @@ class ReviewAggregator:
             'pe_percentile': pe_pct,
             'digestion_years': digest_years,
             'annualized_pe': annualized,
+            'calculation_id': 'pe_deducted_annualized',
+            'annualized_reasons': summarize_reasons(valuation_map),
             'fastest': fastest, 'slowest': slowest,
             'cagr_available': sum(1 for d in valuation_map.values()
                                   if d.cagr_pct is not None),
@@ -2759,7 +2827,7 @@ class ReviewAggregator:
         try:
             rows = self.db._query(
                 """
-                SELECT publish_time, title, content, subject, importance
+                SELECT publish_time, title, content, subject, importance, create_time
                 FROM news_telegraph
                 WHERE trade_date = %s
                 ORDER BY importance DESC, publish_time DESC
@@ -2788,6 +2856,10 @@ class ReviewAggregator:
         items = [{'time': str(r[0] or ''), 'title': str(r[1] or ''),
                   'content': str(r[2] or ''), 'subject': r[3],
                   'importance': int(r[4] or 0)} for r in rows]
+        if getattr(self.reader, 'input_cutoff_at', None):
+            from .event_evidence import rank_event_evidence
+            events = [dict(item, published_at=item['time'], first_seen_at=(str(row[5]) if len(row)>5 and row[5] else None)) for item, row in zip(items, rows)]
+            items = rank_event_evidence(events, self.reader.input_cutoff_at)[:self.top_n]
         return AggregationResult(data={'items': items})
 
     def _next_n_dates(self, as_of: str, n: int) -> List[str]:
@@ -2870,6 +2942,9 @@ class ReviewAggregator:
         return out
 
     def _csv_path(self, as_of: str) -> Optional[Path]:
+        if getattr(self.reader, 'publication_mode', None) == 'versioned':
+            return None  # Optional independent runs are not silently mixed into sealed input.
+
         out_dir = self.config.get('analysis', {}).get('output_dir', 'data/analysis')
         root = _repo_root()
         path = (Path(out_dir) if Path(out_dir).is_absolute() else root / out_dir) \

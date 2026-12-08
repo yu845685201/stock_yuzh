@@ -46,7 +46,8 @@ def _repo_tmp_dir() -> Path:
 
 def _load_manifest(path: Path) -> Optional[Dict[str, Any]]:
     try:
-        return json.loads(path.read_text(encoding='utf-8'))
+        from .read_context import read_input_json
+        return read_input_json(path)
     except Exception as e:  # noqa: BLE001 —— 清单缺失/损坏 → 覆盖降级
         logger.warning(f'覆盖清单读取失败（{path.name}）: {e}')
         return None
@@ -85,8 +86,6 @@ def _scope_codes(as_of: str) -> Optional[Dict[str, Any]]:
 def _reconcile_manifest(as_of: str) -> Optional[Dict[str, Any]]:
     """盘后包对账清单（tmp/kline_day_reconcile_<日>.json；缺失返回 None）。"""
     path = _repo_tmp_dir() / f'kline_day_reconcile_{as_of}.json'
-    if not path.exists():
-        return None
     data = _load_manifest(path)
     if not data:
         return None

@@ -124,7 +124,7 @@ def build_predictions(agg: Dict[str, Any], review_cfg: Dict[str, Any]) -> Dict[s
             pools[key] = flat.get(key) or []
         chan_pool = [{'ts_code': r.get('ts_code'), 'code': r.get('code'),
                       'name': r.get('name'), 'label': r.get('label'),
-                      'evidence_count': None}
+                      'evidence_count': None, 'invalidation_raw': r.get('invalidation_raw')}
                      for r in (pub.get('chan') or {}).get('published') or []]
         pools['CHAN'] = chan_pool
         publication_meta = publication_summary(pub)
@@ -157,6 +157,7 @@ def build_predictions(agg: Dict[str, Any], review_cfg: Dict[str, Any]) -> Dict[s
         'candidates': pools,
         'candidate_publication': publication_meta,
         'cohorts': cohorts_out,
+        'sector_leader_cohorts': ((agg.get('sector') or {}).get('data') or {}).get('frozen_leader_cohorts') or {},
         'backfills': backfills_out,
         'version': 1,
     }
@@ -182,13 +183,18 @@ def verify_predictions(payload: Dict[str, Any], prev_date: str,
                                 reader=reader,
                                 name2code=overseas_index_codes)
     candidates = _verify_candidates(payload.get('candidates') or {}, cs_today)
+    for name,group in (payload.get('candidate_groups') or {}).items():
+        if group.get('publication_status') in ('WITHHELD','UNAVAILABLE') and name in (candidates.get('pools') or {}):
+            candidates['pools'][name].update(publication_status=group['publication_status'],n_total=None,count=None)
+    from .sector_persistence import evaluate_sector_followup
+    followup={name:evaluate_sector_followup(cohort,cs_today) for name,cohort in (payload.get('sector_leader_cohorts') or {}).items()}
     as_of = _as_of_of(cs_today)
     cohorts = _verify_cohorts(payload.get('cohorts') or {}, cs_today)
     backfills = _verify_backfills(payload.get('backfills') or {}, cs_today,
                                   reader, as_of)
     return {'prev_date': prev_date, 'scenario': scenario,
             'verify_points': verify_points, 'candidates': candidates,
-            'cohorts': cohorts, 'backfills': backfills}
+            'cohorts': cohorts, 'backfills': backfills, 'sector_followup': followup}
 
 
 def _as_of_of(cs_today) -> str:
@@ -437,9 +443,19 @@ def rolling_stats(as_of: str, current: Dict[str, Any], reader) -> Optional[Dict[
     情景兑现率、V2 晋级率。历史读取失败返回 None（报告不失败）。"""
     payloads: List[Dict[str, Any]] = []
     try:
-        rows = reader._query(
-            "SELECT payload FROM review_verification_daily WHERE trade_date < %s "
-            "ORDER BY trade_date DESC LIMIT %s", (as_of, ROLLING_DAYS))
+        if getattr(reader, 'publication_mode', None) == 'versioned':
+            rows = reader._query(
+                "SELECT payload FROM (SELECT DISTINCT ON (v.prediction_batch_id) v.payload,v.evaluation_date,v.created_at "
+                "FROM review_verification_version v JOIN review_batch b ON b.batch_id=v.prediction_batch_id "
+                "WHERE v.evaluation_date < %s AND v.scope='FIRST_PUBLISHED' AND v.metric_id='daily_review' "
+                "AND v.horizon='1d' AND b.is_original_first=TRUE AND b.qualified_at<=b.cutoff_at "
+                "AND b.artifact_manifest->>'publication_contract_version'='v1.2' "
+                "ORDER BY v.prediction_batch_id,v.created_at DESC,v.verification_id DESC) chosen "
+                "ORDER BY evaluation_date DESC LIMIT %s", (as_of,ROLLING_DAYS))
+        else:
+            rows = reader._query(
+                "SELECT payload FROM review_verification_daily WHERE trade_date < %s "
+                "ORDER BY trade_date DESC LIMIT %s", (as_of, ROLLING_DAYS))
         payloads = [r[0] for r in rows if r[0]]
     except Exception as e:
         logger.warning(f'滚动战绩历史读取失败: {e}')

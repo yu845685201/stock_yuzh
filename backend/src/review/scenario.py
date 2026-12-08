@@ -81,11 +81,21 @@ def read_anchor_quote(reader, market_code: Optional[str], as_of: str,
         return None
     r = rows[0]
     first_seen = (str(r[2]) if len(r) > 2 and r[2] is not None else None)
+    cutoff = getattr(reader, 'input_cutoff_at', None)
+    if cutoff is not None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        if first_seen is None:
+            return None
+        seen = datetime.fromisoformat(first_seen)
+        if seen.tzinfo is None: seen = seen.replace(tzinfo=ZoneInfo('Asia/Shanghai'))
+        preopen = datetime.strptime(str(as_of), '%Y%m%d').replace(hour=9,minute=15,tzinfo=ZoneInfo('Asia/Shanghai'))
+        if seen > min(datetime.fromisoformat(str(cutoff)),preopen): return None
     return {'close': float(r[0]), 'date': str(r[1]), 'first_seen': first_seen}
 
 
 def build_anchor_obs(name: str, base: Dict[str, Any],
-                     quote: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+                     quote: Optional[Dict[str, Any]], input_cutoff_at=None) -> Dict[str, Any]:
     """单锚观测：冻结基准 + 开盘前可知新报价 → 变动百分比与缺失原因。
 
     has_new 依据业务日（quote.date != base.date）而非价格：同一业务日重复
@@ -96,7 +106,21 @@ def build_anchor_obs(name: str, base: Dict[str, Any],
     base_date = base.get('date') if base else None
     base_valid = base_close is not None and float(base_close) > 0
     quote_date = (quote or {}).get('date')
-    has_new = bool(quote and base_valid and quote_date != base_date)
+    has_new = bool(quote and base_valid and quote_date and base_date
+                   and str(quote_date).replace('-', '') > str(base_date).replace('-', '')
+                   and quote.get('close') is not None and float(quote['close']) > 0)
+    if input_cutoff_at is not None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        cutoff = datetime.fromisoformat(str(input_cutoff_at))
+        known = (quote or {}).get('available_at') or (quote or {}).get('first_seen')
+        if not known:
+            has_new = False
+        else:
+            known = datetime.fromisoformat(str(known))
+            if known.tzinfo is None:
+                known = known.replace(tzinfo=ZoneInfo('Asia/Shanghai'))
+            has_new = has_new and known <= cutoff
     move = None
     if has_new and quote.get('close') is not None and float(quote['close']) > 0:
         move = 100.0 * (float(quote['close']) / float(base_close) - 1.0)

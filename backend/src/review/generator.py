@@ -149,9 +149,12 @@ def _homepage_bits(agg: Dict[str, Any]) -> list:
     pools = pub.get('pools') or {}
     n_published = sum((pools.get(k) or {}).get('n_published', 0)
                       for k in ('R1', 'R2', 'R3', 'R4'))
-    reads.append(f"按收盘规则，下一交易日的正式右侧候选为 {n_published} 只"
-                 + ('（各池均未开放）' if not (pub.get('open_types') or [])
-                    and pub.get('close_reason') else ''))
+    if pub.get('veto_locked') or (pub.get('adx_gate') or {}).get('stale'):
+        reads.append('正式右侧候选暂缓发布（质量门禁未过，正式人数待核）')
+    else:
+        reads.append(f"按收盘规则，下一交易日的正式右侧候选为 {n_published} 只"
+                     + ('（各池均未开放）' if not (pub.get('open_types') or [])
+                        and pub.get('close_reason') else ''))
     # 采集缺行（E 口径缺失时由覆盖注记行单独说明）
     if cov.get('available') and cov.get('n_missing'):
         reads.append(f"采集缺行 {cov['n_missing']} 只，涨停与题材排名按已采集样本统计")
@@ -234,8 +237,13 @@ class ReviewReportGenerator:
 
     def generate(self, as_of: Optional[str] = None,
                  output_dir: Optional[str] = None,
-                 allow_partial: bool = False) -> Dict[str, Any]:
+                 allow_partial: bool = False, publication_mode: str = "legacy") -> Dict[str, Any]:
         """生成报告；返回 {md_path, html_path, meta_path, as_of, duration_seconds, readiness}"""
+        if publication_mode != 'legacy':
+            if allow_partial:
+                raise ValueError('Versioned publication cannot bypass readiness with --allow-partial')
+            from .publication import ReviewPublicationService
+            return ReviewPublicationService(self.config_manager, output_dir).generate(as_of, publication_mode)
         started = time.time()
         out_dir = Path(output_dir) if output_dir else self.output_dir
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -399,6 +407,12 @@ class ReviewReportGenerator:
             blocks.append({'type': 'note',
                            'text': '内部一致性（指标对拍）：链 CSV 未跑，本报告为面板独立复算'
                                    '（与链同一实现，跑链后可交叉校验）'})
+        if agg.get('market_state'):
+            state = agg['market_state']
+            blocks.extend([{'type':'heading','level':2,'text':'市场分层观察'},
+                {'type':'note','text':f"广度、接力、趋势分别参考前述章节；规则定位 {state.get('rule_state') or '待核'}"
+                   + ('（未命中极端档位，规则兜底）' if state.get('rule_is_fallback') else '')
+                   + '。新增解释指标不改变候选规则。'}])
         return blocks
 
     def _persist_prediction_and_verification(

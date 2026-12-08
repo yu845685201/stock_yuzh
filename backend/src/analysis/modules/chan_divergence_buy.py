@@ -57,8 +57,14 @@ class ChanDivergenceBuy(AnalysisModule):
     def analyze(self, df: pd.DataFrame, ctx: ChainContext) -> ModuleResult:
         # P0-7 输入完整性门控：expected_bars 由引擎按 max(窗口起点, list_date)
         # 逐股计算；缺日 >2% → 数据不足，≤2% → 命中但带缺日标记
+        from ...chan.input_contract import prepare_chan_input
+        days = ctx.upstream.get('_trading_days') or []
+        expected = ctx.expected_bars
+        if days:
+            prepared = prepare_chan_input(df, ctx.as_of, days, ctx.stock.list_date)
+            df, expected = prepared.frame, prepared.expected_bars
         status, hit, flag = scan_stock_anchor(
-            df, ctx.as_of, expected_bars=ctx.expected_bars,
+            df, ctx.as_of, expected_bars=expected,
             min_coverage=float(self.params.get('min_coverage') or DEFAULT_MIN_COVERAGE))
         if status == 'insufficient':
             return ModuleResult.insufficient(flag)

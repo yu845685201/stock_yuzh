@@ -35,7 +35,7 @@ SECTOR_METRICS_VERSION = 'v1-20261124'
 def industry_returns(panel: 'pd.DataFrame',
                      membership_by_session: Dict[str, Dict[str, str]],
                      sessions: List[str],
-                     source_map: Optional[Dict[str, str]] = None
+                     source_map: Optional[Dict[str, str]] = None, *, include_raw: bool = False
                      ) -> List[Dict[str, Any]]:
     """逐日等权行业收益 + 窗口复利（纯函数；B1）。
 
@@ -107,6 +107,8 @@ def industry_returns(panel: 'pd.DataFrame',
             'is_concept': is_concept,
             'formula_version': SECTOR_METRICS_VERSION,
         })
+        if include_raw:
+            out[-1]['daily_raw'] = {str(d): float(by_date[str(d)]['_chg'].mean()) for d in sessions if str(d) in by_date and not by_date[str(d)].empty}
     # 未舍入收益降序；None 排除于榜尾之外（不入榜语义由消费方截断处理）
     ranked = sorted((r for r in out if r['return_5d_pct'] is not None),
                     key=lambda r: (-r['return_5d_pct'], r['industry']))

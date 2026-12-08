@@ -73,7 +73,7 @@ class ValuationDigest:
     digestion_years: Optional[float]    # 消化至锚定 PE 年数；负增长 None
     digestion_reason: str
     peg_value: Optional[float]
-    # 年化 PE（归母单季×4 降级口径——库内无扣非列，spike 结论 2026-10-20）
+    # 单季扣非年化 PE；没有真实扣非科目时保持不可算。
     annualized_pe: Optional[float] = None
     annualized_reason: str = ''
 
@@ -182,11 +182,13 @@ def assemble_valuation(reader, as_of: str, config_manager) -> Dict[str, Valuatio
 
     # ③ 财报 TTM 序列 → CAGR；单季严格按同年度相邻期差分（V1.3 P0-Hotfix 修复 E14）
     # 补充 as_of 披露日截断，防止历史回放泄漏未来财报；无真实扣非字段时绝不拿归母冒充扣非年化 PE
+    strict_history = getattr(reader, 'publication_mode', None) == 'versioned'
     fin_rows = reader._query(
         "SELECT ts_code, stat_date, net_profit FROM base_financial_report "
         "WHERE stat_date >= %s "
-        "  AND (disclosure_date IS NULL OR disclosure_date <= %s) "
-        "ORDER BY ts_code, stat_date",
+        + (" AND disclosure_date IS NOT NULL AND disclosure_date <= %s " if strict_history
+           else " AND (disclosure_date IS NULL OR disclosure_date <= %s) ")
+        + "ORDER BY ts_code, stat_date",
         (str(int(as_of[:4]) - int(p['cagr_years']) - 1) + '0101', str(as_of)))
     cagr_map: Dict[str, float] = {}
     annualized_map: Dict[str, Any] = {}

@@ -320,6 +320,7 @@ class ChainEngine:
         ctx = ChainContext(as_of=as_of, stock=stock, suspect_reasons=list(reasons),
                            upstream=dict(env_extras or {}),
                            expected_bars=expected_bars)
+        ctx.upstream['_trading_days'] = list(window_trading_days or [])
         results: Dict[str, ModuleResult] = {}
         for mod in modules:
             try:

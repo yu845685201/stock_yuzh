@@ -29,7 +29,7 @@ def _j(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
-class ReviewPublicationDaoMixin:
+class LegacyReviewPublicationDaoMixin:
     """发布批次与核验版本表（建表 + 显式事务/条件更新 API）"""
 
     _PUBLICATION_TABLE_DDL: Dict[str, str] = {
@@ -243,3 +243,10 @@ class ReviewPublicationDaoMixin:
             """, (verification_id, prediction_batch_id, evaluation_date, scope, metric_id,
                   horizon, result_snapshot_id, metric_version,
                   _j(payload) if payload is not None else None))
+
+
+from .dao_review_publication_v12 import V12PublicationMixin, PublicationStateError
+
+
+class ReviewPublicationDaoMixin(V12PublicationMixin, LegacyReviewPublicationDaoMixin):
+    """Legacy reads and explicit V1.2 publication transitions."""

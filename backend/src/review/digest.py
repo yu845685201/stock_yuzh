@@ -490,40 +490,7 @@ def md_fragment_to_html(md_text: str) -> str:
 
 # ------------------------------------------------------------------ 数据装配
 
-def _sparkline_series(reader, as_of: str) -> List[Tuple[str, List[float], List[str]]]:
-    """迷你走势序列：上证指数 + 上证剔科创（trade_index_info）+ 恒生指数（overseas_kline_day）。"""
-    out: List[Tuple[str, List[float], List[str]]] = []
-    try:
-        rows = reader._query(
-            "SELECT trade_date, close FROM trade_index_info "
-            "WHERE index_name = '上证指数' AND trade_date <= %s AND close IS NOT NULL "
-            "ORDER BY trade_date DESC LIMIT 60", (as_of,))
-        if len(rows) >= 2:
-            rows = list(reversed(rows))
-            out.append(('上证指数', [float(r[1]) for r in rows], [str(r[0]) for r in rows]))
-    except Exception as e:  # noqa: BLE001 —— 走势图为增强项，缺数据跳过
-        logger.warning('digest 上证走势读取失败: %s', e)
-    try:
-        rows = reader._query(
-            "SELECT trade_date, close FROM trade_index_info "
-            "WHERE ts_code = 'sh.990001' AND trade_date <= %s AND close IS NOT NULL "
-            "ORDER BY trade_date DESC LIMIT 60", (as_of,))
-        if len(rows) >= 2:
-            rows = list(reversed(rows))
-            out.append(('上证剔科创', [float(r[1]) for r in rows], [str(r[0]) for r in rows]))
-    except Exception as e:  # noqa: BLE001
-        logger.debug('digest 上证剔科创走势读取失败: %s', e)
-    try:
-        rows = reader._query(
-            "SELECT trade_date, close FROM overseas_kline_day "
-            "WHERE market_code = 'hkHSI' AND trade_date <= %s AND close IS NOT NULL "
-            "ORDER BY trade_date DESC LIMIT 60", (as_of,))
-        if len(rows) >= 2:
-            rows = list(reversed(rows))
-            out.append(('恒生指数', [float(r[1]) for r in rows], [str(r[0]) for r in rows]))
-    except Exception as e:  # noqa: BLE001
-        logger.warning('digest 恒指走势读取失败: %s', e)
-    return out
+from .sparkline_data import _sparkline_series
 
 
 def _pct_cell(v: Any, signed: bool = True) -> str:
@@ -838,6 +805,8 @@ def _render_candidate_digest(agg: Dict[str, Any]) -> Optional[str]:
                 f'<table><thead><tr><th>{_esc(ctype)}</th><th>名称</th>'
                 f'<th>当日状态</th><th>证据数</th><th>五维评分</th></tr></thead>'
                 f'<tbody>{rows_html}</tbody></table>')
+    elif pub.get('veto_locked') or (pub.get('adx_gate') or {}).get('stale'):
+        parts.append('<p>正式右侧候选暂缓发布，正式人数待核；原始命中不计正式战绩。</p>')
     else:
         parts.append(f'<p>正式右侧候选 <strong>0 只</strong>'
                      f'（{_esc(pub.get("close_reason") or "各池均未开放")}）——'
@@ -950,7 +919,7 @@ def _render_chan_digest(agg: Dict[str, Any], cycle: Dict[str, Any],
 
 def build_digest(config_manager, as_of: Optional[str] = None,
                  interpretation_path: Optional[str] = None,
-                 output_dir: Optional[str] = None) -> Dict[str, Any]:
+                 output_dir: Optional[str] = None, *, frozen_agg=None, fact_bundle=None) -> Dict[str, Any]:
     """构建图文并茂解读 HTML。
 
     Args:
@@ -969,12 +938,17 @@ def build_digest(config_manager, as_of: Optional[str] = None,
         else (repo_root / (configured_dir or 'doc/reports'))
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    with DataReader(config_manager) as reader:
-        as_of = reader.resolve_as_of(as_of)
-        aggregator = ReviewAggregator(reader, config)
-        agg = aggregator.aggregate(as_of)
-        sparks = _sparkline_series(reader, as_of)
-        fx_note = None
+    if frozen_agg is not None:
+        agg = frozen_agg
+        as_of = agg['as_of']
+        sparks = agg.get('sparkline_series') or []
+    else:
+        with DataReader(config_manager) as reader:
+            as_of = reader.resolve_as_of(as_of)
+            aggregator = ReviewAggregator(reader, config)
+            agg = aggregator.aggregate(as_of)
+            sparks = agg.get('sparkline_series') or _sparkline_series(reader, as_of)
+    fx_note = None
 
     env = agg['market_env'].get('data') if agg.get('market_env') else {}
     senti = agg['sentiment'].get('data') if agg.get('sentiment') else {}
@@ -983,6 +957,13 @@ def build_digest(config_manager, as_of: Optional[str] = None,
     prev_date = agg.get('prev_date')
     # T1：note 一次读盘前置（速览提取与解读装配共用），只装配不加工红线不破
     note_text = _read_note_text(out_dir, as_of, interpretation_path)
+    if fact_bundle is not None:
+        from .semantic_checks import check_semantics, fixed_fact_markdown, resolve_facts
+        semantic = check_semantics(note_text or '', fact_bundle)
+        if not semantic['passed']:
+            raise ValueError(';'.join(semantic['errors']))
+        note_text = (fixed_fact_markdown(fact_bundle, agg) + '\n\n## 研判与条件假设（非全段事实验证）\n\n'
+                     + resolve_facts(note_text or '', fact_bundle))
     tldr_fields = _extract_tldr_fields(note_text)
 
     # ---- 图表数据 ----

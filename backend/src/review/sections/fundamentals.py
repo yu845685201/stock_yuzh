@@ -121,26 +121,32 @@ def _announcement_blocks(announcement: Dict[str, Any]) -> List[Dict[str, Any]]:
 def _valuation_digest_blocks(d: Dict[str, Any]) -> List[Dict[str, Any]]:
     """估值消化能力子块（P0-4 §3.3.3）：年化 PE 分位 + 消化年数中位数 + 判读 bullets。
 
-    口径注记：PE-TTM 为 sync 自算归母口径；年化 PE 为归母单季×4 降级口径
-    （库内无扣非列，spike 结论 2026-10-20，含一次性损益放大风险）；前瞻口径
+    口径注记：PE-TTM 为 sync 自算归母口径；单季扣非年化 PE 必须来自真实扣非科目，
+    缺失时拒算并显示原因；前瞻口径
     未采集（消化年数按历史 TTM CAGR 推算，非一致预期）。
     """
+    from ..financial_view import format_years
+
     def _row(name: str, dist: Dict[str, Any]) -> List[Any]:
         if not dist or not dist.get('sample'):
             return [name, '—', '—', '—', '—', '—']
-        return [name, dist.get('p25'), dist.get('p50'), dist.get('p75'),
-                dist['sample'], '']
+        values = [dist.get(k) for k in ('p25','p50','p75')]
+        if name.startswith('消化年数'): values = [format_years(v) for v in values]
+        return [name, *values, dist['sample'], '']
 
     blocks: List[Dict[str, Any]] = [
         {'type': 'heading', 'level': 3, 'text': '估值消化能力'},
         {'type': 'table',
          'headers': ['指标', 'P25', 'P50', 'P75', '可算只数', ''],
          'rows': [
-             _row('年化 PE（归母单季×4）', d.get('annualized_pe')),
+             *([_row('单季扣非年化 PE（最新单季扣非净利×4）', d.get('annualized_pe'))]
+               if (d.get('annualized_pe') or {}).get('sample') else []),
              _row('消化年数（至 25x 锚）', d.get('digestion_years')),
              _row('PE 历史分位（近1年，%）', d.get('pe_percentile')),
          ]},
     ]
+    if not (d.get('annualized_pe') or {}).get('sample'):
+        blocks.append({'type':'note', 'text':f"单季扣非年化 PE：当前可算 0 / {d.get('stocks', 0)} 只；原因：{d.get('annualized_reasons') or '缺少可验证的真实扣非数据'}"})
     fastest = d.get('fastest') or []
     slowest = d.get('slowest') or []
     bullets = [
@@ -153,8 +159,8 @@ def _valuation_digest_blocks(d: Dict[str, Any]) -> List[Dict[str, Any]]:
     if slowest:
         bullets.append('消化最慢（PE, 年）：' + ' / '.join(
             f'{p}x→{y}年' for p, y in slowest if p is not None))
-    bullets.append('口径：PE-TTM=总市值÷近四季归母净利（自算）；年化 PE 为归母单季×4'
-                   '降级口径（非扣非，含一次性损益放大风险）；负增长股票不输出消化'
+    bullets.append('口径：PE-TTM=总市值÷近四季归母净利（自算）；单季扣非年化 PE 为真实单季扣非净利×4'
+                   '口径（缺真实扣非时不可算）；负增长股票不输出消化'
                    '年数（无法消化）；PEG 低≠安全，只算数不背书')
     blocks.append({'type': 'bullets', 'items': bullets})
     return blocks

@@ -28,6 +28,12 @@ def build(sector: Dict[str, Any]) -> List[Dict[str, Any]]:
     industry_5d_prev = data.get('industry_5d_prev') or []
     clusters = data.get('limit_up_clusters') or []
 
+    if data.get('persistence'):
+        blocks.extend([{'type':'heading','level':3,'text':'主线持续性（观察指标）'},
+            {'type':'table','headers':['行业','5日相对收益 pp','5日领先天数','10日领先天数','连续领先日','5日净流入天数'],
+             'rows':[[r['industry'],r.get('relative_return_5d'),f"{r['positive_rel_days_5']}/{r['valid_days_5']}",
+                      f"{r['positive_rel_days_10']}/{r['valid_days_10']}",r['relative_lead_streak'],r.get('flow_inflow_days_5')] for r in data['persistence'][:10]]},
+            {'type':'note','text':'缺交易日不补零；领涨组按当日有效成员涨幅稳定排序事前冻结，次日不按赢家重选。'}])
     # 行业涨跌榜（今日）
     if industry_today:
         blocks.append({'type': 'heading', 'level': 3, 'text': '行业涨跌榜（今日，等权）'})
@@ -88,7 +94,7 @@ def build(sector: Dict[str, Any]) -> List[Dict[str, Any]]:
         blocks.append({'type': 'heading', 'level': 3, 'text': '概念涨停聚集度（Top 10）'})
         blocks.append({'type': 'table',
                        'headers': ['概念', '涨停家数', '占成分比'],
-                       'rows': [[c['concept'], c['count'],
+                       'rows': [[c['concept'] + ('（静态属性，非事件催化）' if (data.get('tag_classification') or {}).get(c['concept'], {}).get('kind') == 'STATIC_ATTRIBUTE' else '（负向业绩状态）' if (data.get('tag_classification') or {}).get(c['concept'], {}).get('polarity') == 'NEGATIVE' else ''), c['count'],
                                  f"{c['share']:.1%}" if c.get('share') is not None else '—']
                                 for c in clusters]})
         conc = data.get('theme_concentration')

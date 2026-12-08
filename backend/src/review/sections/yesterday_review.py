@@ -33,6 +33,16 @@ def build(verification: Dict[str, Any]) -> List[Dict[str, Any]]:
     blocks.extend(_cohort_benchmark_blocks(data.get('cohorts') or {}))
     blocks.extend(_backfill_blocks(data.get('backfills') or {}))
     blocks.extend(_rolling_blocks(data.get('rolling')))
+    followup=data.get('sector_followup') or {}
+    if followup:
+        rows=[]
+        for sector,result in followup.items():
+            for group,label in [('leaders','事前领涨组'),('followers','后排组')]:
+                if group in result:
+                    sample=result[group]
+                    rows.append([sector,label,sample['n_total'],sample['n_valid'],sample['median'],sample['positive_ratio']])
+        if rows:blocks.extend([{'type':'heading','level':3,'text':'昨日冻结领涨组与后排承接'},
+            {'type':'table','headers':['行业','分组','冻结数','有效数','涨跌幅中位数 %','翻红率'],'rows':rows}])
     blocks.append({'type': 'note',
                    'text': '三态规范：成立 / 不成立 / 数据不足——数据不足 ≠ 判错，不污染战绩；'
                            '竞价与盘中"过程判据"无盘前数据，按设计只核验结果端；'
@@ -97,8 +107,9 @@ def _verify_point_blocks(points: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def _candidate_blocks(cand: Dict[str, Any]) -> List[Dict[str, Any]]:
     pools = cand.get('pools') or {}
+    pending = [k for k in _POOLS if (pools.get(k) or {}).get('publication_status') in ('WITHHELD','UNAVAILABLE')]
     if not any((pools.get(k) or {}).get('count') for k in _POOLS):
-        return []
+        return ([{'type':'note','text':'昨日正式池因质量暂缓或输入不可用：'+'、'.join(pending)+'；正式人数待核，不视为规则空池。'}] if pending else [])
     rows = []
     for key in _POOLS:
         st = pools.get(key) or {}
