@@ -1,7 +1,7 @@
 """财报结构化数据专属 CLI 命令组（V1.3 §5）。
 
 提供延迟导入的只读探路、Hotfix 止血、存量 PDF 增量指纹索引、五表采集发布与离线重放入口：
-- financial hotfix-sync       P0-Hotfix 季度包同步 + 受控兼容投射 + 精确披露日回填 + 倒签清洗
+- financial hotfix-sync       P0-Hotfix 季度包同步 + 受控兼容投射 + 精确披露日回填
 - financial ingest-gpcw       通达信 GPCW 季度包结构化入五表（归档 .zip + 两阶段发布）
 - financial ingest-em         东方财富元级三表 + 主营分部 + 审计意见入五表（归档 .json.gz）
 - financial index-pdfs        存量 345.5 GiB PDF 原地增量指纹索引与非正文角色重判
@@ -26,18 +26,14 @@ def financial_group(ctx):
 
 @financial_group.command('hotfix-sync')
 @click.option('--periods', default=None, help='逗号分隔报告期 YYYYMMDD（缺省最新 8 期）')
-@click.option('--cleanup-backdated', is_flag=True, help='同步执行存量公告版本倒签清洗（备份+标 legacy_unknown）')
 @click.option('--dry-run', is_flag=True, help='仅演练不落库')
 @click.pass_context
-def hotfix_sync(ctx, periods: Optional[str], cleanup_backdated: bool, dry_run: bool):
+def hotfix_sync(ctx, periods: Optional[str], dry_run: bool):
     """P0-Hotfix：季度包入版本表 → 受控投射旧主表 → 精确披露日回填"""
     from src.sync.financial_version_manager import FinancialVersionManager
 
     cm = ctx.obj['config_manager']
     mgr = FinancialVersionManager(cm)
-    if cleanup_backdated and not dry_run:
-        clean_res = mgr.db.cleanup_backdated_announcement_versions()
-        click.echo(f'存量倒签清洗: {json.dumps(clean_res, ensure_ascii=False)}')
     p_list = [p.strip() for p in periods.split(',') if p.strip()] if periods else None
     res = mgr.run_gpcw_hotfix_sync(periods=p_list, dry_run=dry_run)
     click.echo(json.dumps(res, ensure_ascii=False, indent=2, default=str))

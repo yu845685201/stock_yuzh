@@ -230,7 +230,7 @@ class OverseasDomain(DataDomain):
             raise ValueError(f"域 {self.name} 不装配 a_close（A-H 模块仅适用于港股个股链）")
 
         codes = [s.ts_code for s in universe]
-        env = self._env_extras(reader) if self.attach_fx else {}
+        env = self._env_extras(reader, as_of) if self.attach_fx else {}
         if not codes:
             return DomainLoad(kdf=pd.DataFrame(), window_start=None,
                               lookback_desc=self._window_desc(chain, 0),
@@ -305,12 +305,17 @@ class OverseasDomain(DataDomain):
             parts.append(g)
         return pd.concat(parts, ignore_index=False)
 
-    def _env_extras(self, reader) -> Dict[str, Any]:
-        """fx_shkdcny 最新快照（缺→None，模块返回「汇率待补」，方案 §4.2）。"""
+    def _env_extras(self, reader, as_of: str) -> Dict[str, Any]:
+        """按锚定日与可选的观测截止取汇率；缺失时降级。"""
         try:
-            rows = reader._query(
-                "SELECT close FROM overseas_market_daily WHERE market_code = 'fx_shkdcny' "
-                "AND close IS NOT NULL ORDER BY trade_date DESC LIMIT 1")
+            cutoff = getattr(reader, 'input_cutoff_at', None)
+            sql = ("SELECT close FROM overseas_market_daily WHERE market_code = 'fx_shkdcny' "
+                   "AND trade_date <= %s AND close IS NOT NULL ")
+            params = [str(as_of)]
+            if cutoff is not None:
+                sql += "AND observed_at IS NOT NULL AND observed_at <= %s "
+                params.append(cutoff)
+            rows = reader._query(sql + "ORDER BY trade_date DESC LIMIT 1", tuple(params))
         except Exception as e:  # noqa: BLE001 —— 汇率缺失降级，不阻塞链
             logger.warning("fx_shkdcny 读取失败（模块将返回「汇率待补」）: %s", e)
             return {FX_HKDCNY_KEY: None}

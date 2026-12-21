@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-from .http_collector_base import ReviewBlockedError, response_snippet
+from .http_collector_base import HttpCollectorBase, ReviewBlockedError, response_snippet
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +38,16 @@ DEFAULT_UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
               'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36')
 
 
+class CnindexNotPublishedError(ValueError):
+    """国证目录未发布（HTTP 404 等）——携带状态码供受控诊断分流（v1.2 §4.4 闭合 F11）"""
+
+    def __init__(self, message: str, status_code: int = 0):
+        super().__init__(message)
+        self.status_code = int(status_code)
+
+
 class CnindexIndustrySource:
-    """国证行业：目录 + 逐一级行业明细分页（串行限速）"""
+    """国证行业：目录 + 逐一级行业明细分页（共享域门控节拍，v1.2 §4.4-2）"""
 
     def __init__(self, config: Dict[str, Any], gate: Optional[Any] = None):
         review = (config or {}).get('review_sync', {}) or {}
@@ -49,18 +57,20 @@ class CnindexIndustrySource:
         self.timeout = (5.0, 30.0)
         self.user_agent = review.get('user_agent') or DEFAULT_UA
         self.bypass_proxy = bool(review.get('bypass_proxy', False))
-        self.gate = gate  # 预留：cnindex 域登记（批次内先用源内节拍）
+        self.gate = gate  # 预留：cnindex 域登记
+        # v1.2 §4.4-2：接入 HttpCollectorBase 共享门控——www.cnindex.com.cn 域
+        # 共享 403/429 冷却与节拍/时隙，非 JSON 拦截页识别（此前为裸 requests
+        # + 源内节拍，不进域冷却体系）
+        self.collector = HttpCollectorBase(
+            config, source_name='cnindex_industry',
+            interval_seconds=self.request_interval,
+            referer=f'{CNINDEX_BASE}/module/analysis-pe.html', ajax=True)
 
     def _headers(self) -> Dict[str, str]:
         return {'User-Agent': self.user_agent,
                 'Accept': 'application/json,text/html;q=0.9,*/*;q=0.8',
                 'X-Requested-With': 'XMLHttpRequest',
                 'Referer': f'{CNINDEX_BASE}/module/analysis-pe.html'}
-
-    def _sleep(self) -> None:
-        if self.request_interval > 0:
-            import time
-            time.sleep(self.request_interval)
 
     @staticmethod
     def _raise_blocked(text: str, status: int) -> None:
@@ -73,22 +83,20 @@ class CnindexIndustrySource:
     def fetch_catalog(self, trade_date: str) -> Dict[str, Any]:
         """当日目录 -> {'industries': [{code,name,category,expected,date}], 'catalog_date'}
 
-        trade_date: yyyyMMdd（目录路径用 YYYY-MM-DD）。目录未发布（404/无 id=4 组）
-        时抛 ValueError——由 manager 标待补（未发布 ≠ 已确认空）。
+        trade_date: yyyyMMdd（目录路径用 YYYY-MM-DD）。目录未发布时抛
+        :class:`CnindexNotPublishedError`（携带 HTTP 状态码，供 manager 做
+        "存档成功日对比"受控诊断——未发布 ≠ 已确认空 ≠ 端点异常）。
         """
         date_param = f'{trade_date[:4]}-{trade_date[4:6]}-{trade_date[6:]}'
         url = f'{CNINDEX_BASE}{CATALOG_PATH.format(date=date_param)}'
-        self._sleep()
-        resp = requests.get(url, headers=self._headers(), timeout=self.timeout,
-                            proxies=({'http': None, 'https': None}
-                                     if self.bypass_proxy else None))
-        if resp.status_code != 200:
-            raise ValueError(f'国证目录 HTTP {resp.status_code}: '
-                             f'{response_snippet(resp)[:120]}（未发布或改版）')
-        try:
-            payload = resp.json()
-        except ValueError:
-            self._raise_blocked(resp.text, resp.status_code)
+        # allow_status=(404,)：目录未发布属正常业务语义（晚发），不触发域冷却
+        result = self.collector.get_json(url, headers=self._headers(),
+                                         allow_status=(404,))
+        if isinstance(result, requests.Response):
+            raise CnindexNotPublishedError(
+                f'国证目录 HTTP {result.status_code}: {date_param}（未发布或路径变更）',
+                status_code=result.status_code)
+        payload = result
         groups = payload if isinstance(payload, list) else (payload.get('data') or [])
         target = None
         for g in groups or []:
@@ -96,7 +104,7 @@ class CnindexIndustrySource:
                 target = g
                 break
         if target is None:
-            raise ValueError('国证目录无 id=4 深沪京市场分组（结构变更）')
+            raise CnindexNotPublishedError('国证目录无 id=4 深沪京市场分组（结构变更）')
         industries: List[Dict[str, Any]] = []
         for it in target.get('sylItemVoList') or []:
             if str(it.get('tl') or '') != '1':
@@ -109,7 +117,8 @@ class CnindexIndustrySource:
                 'catalog_date': str(it.get('date') or ''),
             })
         if not industries:
-            raise ValueError(f'国证目录 {trade_date} 无一级行业（未发布或结构变更）')
+            raise CnindexNotPublishedError(
+                f'国证目录 {trade_date} 无一级行业（未发布或结构变更）')
         return {'industries': industries,
                 'catalog_date': industries[0]['catalog_date'].replace('-', '')}
 
@@ -130,23 +139,12 @@ class CnindexIndustrySource:
         total = None
         b_only = 0
         while True:
-            self._sleep()
-            resp = requests.post(
+            payload = self.collector.post_json(
                 f'{CNINDEX_BASE}{DETAIL_PATH}',
                 params={'plateCode': 4, 'category': industry['category'],
                         'industry': industry['code'], 'dateStr': date_param,
-                        'pageNo': page, 'pageSize': self.page_size},
-                headers=self._headers(), timeout=self.timeout,
-                proxies=({'http': None, 'https': None}
-                         if self.bypass_proxy else None))
-            if resp.status_code != 200:
-                raise ValueError(f'国证明细 {industry["code"]} HTTP {resp.status_code}: '
-                                 f'{response_snippet(resp)[:120]}')
-            try:
-                payload = resp.json()
-            except ValueError:
-                self._raise_blocked(resp.text, resp.status_code)
-            data = payload.get('data') or {}
+                        'pageNo': page, 'pageSize': self.page_size})
+            data = (payload or {}).get('data') or {}
             batch = data.get('rows') or []
             page_total = int(data.get('total') or 0)
             total = page_total if total is None else total

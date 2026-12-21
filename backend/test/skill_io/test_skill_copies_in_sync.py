@@ -26,9 +26,6 @@ _ZCODE_SKILL = (Path(__file__).resolve().parents[4] / ".zcode" / "skills" /
 _ZCODE_CHECK = (_ZCODE_SKILL.parent / "scripts" / "check_digest_numbers.py")
 _BUDGET = Path(__file__).resolve().parent / "prompt_budget.json"
 
-pytestmark = pytest.mark.skipif(not _USER_SKILL.exists(), reason="用户级 SKILL.md 不存在")
-
-
 class TestSSOTMultiClientSync:
     """T5（2026-12-02）：仓库母版 skills/stock-analysis-chain 与 Antigravity/Codex/WorkBuddy 一致。"""
 
@@ -55,7 +52,7 @@ class TestZcodeCopyInSync:
         """.zcode 副本存在即须与正本逐字节一致——防 P2 式漏同步复发"""
         if not _ZCODE_SKILL.exists():
             pytest.skip(".zcode 副本不存在（已删除方案）")
-        a = _USER_SKILL.read_bytes()
+        a = _REPO_SKILL.read_bytes()
         b = _ZCODE_SKILL.read_bytes()
         assert a == b, (
             f".zcode 第三副本漂移（正本 {len(a)}B vs .zcode {len(b)}B）——"
@@ -76,7 +73,7 @@ class TestCopiesInSync:
         """两份 SKILL.md 逐字节一致（改提示词必须同步两份）。"""
         if not _WS_SKILL.exists():
             pytest.skip("workspace 留档副本不存在")
-        a = _USER_SKILL.read_bytes()
+        a = _REPO_SKILL.read_bytes()
         b = _WS_SKILL.read_bytes()
         assert a == b, (
             f"两份 SKILL.md 不一致（用户级 {len(a)}B vs workspace {len(b)}B）——"
@@ -92,7 +89,7 @@ class TestPromptBudget:
     def test_growth_within_25pct(self):
         """当前字节数不超基线 +25%（超了说明提示词膨胀，先精简再改）。"""
         data = json.loads(_BUDGET.read_text(encoding="utf-8"))
-        current = _USER_SKILL.stat().st_size
+        current = _REPO_SKILL.stat().st_size
         growth = (current - data["baseline_bytes"]) / data["baseline_bytes"] * 100
         assert growth <= data["max_growth_pct"], (
             f"SKILL.md 字节数 {current} 超基线 {data['baseline_bytes']} "

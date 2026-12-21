@@ -1,0 +1,72 @@
+# macro_release_calendar_2026.yaml
+# 宏观指标官方年度发布日程（2026-12-08 盘后采集优化 v1.2 §4.5.1，闭合 F6）
+#
+# 用途：evaluate_macro_freshness 三层时效判定的第一优先级依据——
+#   有该统计月官方时点时按官方发布时刻精确判定（未到时点绿灯 / 已发布渠道滞后黄灯 /
+#   超宽限期红灯），不再用宽松固定窗口掩盖发布日后的真缺数。
+#
+# ⚠ 数据纪律：仅登记**有官方存档证据**的发布时刻（技术方案 §4.4 现场实证：
+#   review_orchestrator_report_20261126_225000.md 等已核实来源）；未核实的月份
+#   留空待补——禁止臆造日程，缺失时判定自动回退第二优先级保守窗口。
+# 纯配置可热更：新增月份直接补 monthly 对应键，无需改代码。
+#
+# 字段：
+#   monthly: {YYYY-MM: ISO8601 时点}   逐月官方发布时刻（北京时间）
+#   day_of_month / time: 通配默认日    无逐月数据时的例行发布日（谨慎使用）
+#   known_degraded: true               已知降级声明（主源受限回退备源，
+#                                      保持 PARTIAL 不发 COMPLETE，低频复核）
+#   channel_grace_days: 官方发布后渠道（统计数据库）更新宽限天数（默认 3 工作日口径）
+
+indicators:
+  # ---- 国家统计局（NBS）固定日程发布 ----
+  # 2026 年 11 月 CPI：官方发布时点 2026-12-09 09:30（技术方案 §4.5.1 现场实证锚点）
+  CPI_YOY:
+    channel_grace_days: 3
+    monthly:
+      '2026-11': '2026-12-09T09:30:00+08:00'
+  PPI_YOY:
+    channel_grace_days: 3
+    monthly: {}
+    known_degraded: true          # 主源受限降级金十（历史滞后 15 个月，§4.1.1）
+  # 2026 年 11 月 PMI：官方发布时点 2026-11-30 09:30（方案实证锚点）
+  PMI_MFG:
+    channel_grace_days: 3
+    monthly:
+      '2026-11': '2026-11-30T09:30:00+08:00'
+  PMI_NONMFG:
+    channel_grace_days: 3
+    monthly:
+      '2026-11': '2026-11-30T09:30:00+08:00'
+
+  # ---- 无固定官方时刻的指标（保守调度窗口，不称为法定时点） ----
+  # 央行月度金融数据（M1/M2/社融）：每月 10-18 日间发布属常态；18 日后仍缺报陈旧
+  M1_YOY:
+    channel_grace_days: 3
+    monthly: {}
+  M2_YOY:
+    channel_grace_days: 3
+    monthly: {}
+    known_degraded: true          # 主源受限降级金十（§4.1.1）
+  SOCIAL_FINANCING:
+    channel_grace_days: 3
+    monthly: {}
+
+  # ---- 日频（8 档 SHIBOR 统一 5 自然日阈值，四处对齐） ----
+  SHIBOR_ON:   {channel_grace_days: 0}
+  SHIBOR_1W:   {channel_grace_days: 0}
+  SHIBOR_2W:   {channel_grace_days: 0}
+  SHIBOR_1M:   {channel_grace_days: 0}
+  SHIBOR_3M:   {channel_grace_days: 0}
+  SHIBOR_6M:   {channel_grace_days: 0}
+  SHIBOR_9M:   {channel_grace_days: 0}
+  SHIBOR_1Y:   {channel_grace_days: 0}
+
+  # ---- LPR（每月 20 日 09:00-09:30 报价，东财 TRADE_DATE 即报价发布日） ----
+  LPR_1Y:
+    day_of_month: 20
+    time: '09:30'
+    channel_grace_days: 1
+  LPR_5Y:
+    day_of_month: 20
+    time: '09:30'
+    channel_grace_days: 1

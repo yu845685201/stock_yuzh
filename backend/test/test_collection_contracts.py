@@ -24,6 +24,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from src.database.dao_collection_lineage import CollectionLineageDaoMixin
+from src.database.dao_collection_retry import build_retry_key
 from src.sync.collection_contracts import (
     AvailabilityBasis,
     PartitionResult,
@@ -71,6 +72,26 @@ class TestPartitionKey:
             build_partition_key('20261118', 'a|b', 'CN')
         with pytest.raises(ValueError):
             build_partition_key('20261118', 'kline', 'CN', code='sh|600375')
+
+
+class TestRetryKeyContract:
+    def test_allows_empty_exchange_and_sub_dataset(self):
+        assert build_retry_key('20261217|CN||news|') == (
+            '20261217|CN||news||SOURCE_RETRY|full')
+        assert build_retry_key('20261217|CN||factor|') == (
+            '20261217|CN||factor||SOURCE_RETRY|full')
+        assert build_retry_key('20261217|CN|szse|etf_scale|') == (
+            '20261217|CN|szse|etf_scale||SOURCE_RETRY|full')
+
+    @pytest.mark.parametrize('value', [
+        'None|CN||news|',
+        '20261217||szse|etf|',
+        '20261217|CN|None|news|',
+        '20261217|CN||kline||',
+    ])
+    def test_rejects_missing_required_or_none_segments(self, value):
+        with pytest.raises(ValueError):
+            build_retry_key(value)
 
 
 class TestResolveTargetDate:

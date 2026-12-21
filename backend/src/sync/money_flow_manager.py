@@ -25,7 +25,10 @@ last_seal_time / open_count / sealed_ratio -> limit_seal_stats_daily。
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import (
+    ThreadPoolExecutor, as_completed, FIRST_COMPLETED,
+    wait as wait_futures,
+)
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -141,6 +144,11 @@ class MoneyFlowManager:
         self.pct_threshold = float(mf.get('pct_threshold', 0.07))
         self.gray_limit = int(mf.get('gray_limit', 200))
         self.throttle_on_timeout_pct = float(mf.get('throttle_on_timeout_pct', 0.05))
+        # v1.2 §4.7.2（闭合 F9/F12）：池复用/双表同事务/降速封顶参数
+        self.reuse_executor = bool(mf.get('reuse_executor', True))    # 回滚开关（§5：局部功能回滚）
+        self.batch_commit_size = max(1, int(mf.get('batch_commit_size', 200)))
+        self.max_request_interval = float(mf.get('max_request_interval', 0.20))
+        self.throttle_check_every = max(1, int(mf.get('throttle_check_every', 32)))
         # F：日常子集是否纳入炸板（触板未封）——保证封板指标对炸板股全覆盖（约 +20 只/日）
         self.include_burst = bool(mf.get('include_burst', False))
         self._rate_lock = threading.Lock()
@@ -299,6 +307,62 @@ class MoneyFlowManager:
         }
         return stocks, sub_stats
 
+    # ---------- 双表同事务提交与降速封顶（v1.2 §4.7.2，闭合 F9/F12） ----------
+
+    def _commit_batch(self, rows: List[Dict[str, Any]],
+                      seal_rows: List[Dict[str, Any]],
+                      stats: Dict[str, Any]) -> float:
+        """每批次双表同事务提交（money_flow_daily + limit_seal_stats_daily 原子生效），
+        返回主线程真实写库耗时 ms（db_batch_commit_ms，分段计时分列展示）。"""
+        if not rows and not seal_rows:
+            return 0.0
+        t0 = time.time()
+        with self.db.get_connection() as conn:
+            try:
+                self.db.upsert_money_flows_and_seals_tx(conn, rows, seal_rows)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        ms = (time.time() - t0) * 1000.0
+        stats['db_batch_commit_ms'] = round(stats.get('db_batch_commit_ms', 0.0) + ms, 1)
+        stats['rows'] = stats.get('rows', 0) + len(rows)
+        stats['seal_rows'] = stats.get('seal_rows', 0) + len(seal_rows)
+        return ms
+
+    def _check_throttle(self, done_count: int, failed_timeouts: int,
+                        stats: Dict[str, Any]) -> None:
+        """降速封顶检查（每完成 throttle_check_every 只触发一次；闭合 F12）。
+
+        严格保留单次触发锁（``timeout_throttle`` 置位后不再翻倍），且目标间隔
+        受 ``max_request_interval`` 硬上限约束——杜绝检查频次提高后多次乘 2
+        导致请求间隔指数爆炸至不可运行。"""
+        if stats.get('timeout_throttle'):
+            return
+        if done_count >= 10 and failed_timeouts / max(1, done_count) > self.throttle_on_timeout_pct:
+            new_interval = min(self._interval_holder[0] * _THROTTLE_FACTOR,
+                               self.max_request_interval)
+            self._interval_holder[0] = new_interval
+            stats['timeout_throttle'] = True
+            logger.warning(f"分笔超时率超 {self.throttle_on_timeout_pct:.0%}，"
+                           f"请求间隔降速至 {new_interval:.2f}s（封顶 {self.max_request_interval:.2f}s，"
+                           f"单次触发不再翻倍）")
+
+    def _is_seal_candidate(self, stock: Dict[str, Any], trade_date: str) -> bool:
+        """触板候选判定（与 _seal_row_for 同款阈值法：high/low 触及 pct−0.10）——
+        重跑双检用：该类股票除资金流表外还必须核对封板表完整性。"""
+        code6 = stock.get('stock_code') or ts_code_to_code6(stock['ts_code'])
+        pct = limit_pct(board_of(code6), trade_date, bool(stock.get('is_st')))
+        if pct is None:
+            return False
+        high, low = _to_float(stock.get('high')), _to_float(stock.get('low'))
+        preclose = _to_float(stock.get('preclose'))
+        if preclose and preclose > 0 and high is not None and low is not None:
+            threshold = pct - 0.10
+            return ((high - preclose) / preclose * 100.0 >= threshold
+                    or (low - preclose) / preclose * 100.0 <= -threshold)
+        return False
+
     # ---------- 主流程 ----------
 
     def execute(self, trade_date: Optional[str] = None, codes: Optional[List[str]] = None,
@@ -324,6 +388,10 @@ class MoneyFlowManager:
                 result['errors'].append('tdx-api 连接失败')
                 return result
 
+            # v1.2 §4.7.2-1（闭合 F9）：断点续跑完整性双检——除 money_flow_daily 外，
+            # 触板候选股额外检查 limit_seal_stats_daily；任一表缺失即重抓重算该股
+            # （自动修复历史"资金流已写、封板漏写"的半提交缺口）
+            existing_seal_codes = self.db.fetch_seal_stats_codes(trade_date)
             existing = self.db.fetch_money_flow_codes(trade_date)
             if self.full_market:
                 # P2 全市场（2026-11-01 精确化）：跳过口径相同（分笔分桶:全市场）的
@@ -331,61 +399,128 @@ class MoneyFlowManager:
                 # （calib_note 不同，20260917 扩面前）仍重算幂等覆盖
                 full_calib_existing = self.db.fetch_money_flow_codes(
                     trade_date, calib_note='分笔分桶:全市场')
-                pending = [s for s in stocks
-                           if s['ts_code'] not in full_calib_existing or codes]
+                pending = [
+                    s for s in stocks
+                    if s['ts_code'] not in full_calib_existing or codes
+                    or (self._is_seal_candidate(s, trade_date)
+                        and s['ts_code'] not in existing_seal_codes)
+                ]
                 skipped_n = len(stocks) - len(pending)
                 logger.info(f"资金流 {trade_date}：子集 {len(stocks)} 只，待抓 {len(pending)} 只"
-                            f"（全市场口径已入库跳过 {skipped_n}）")
+                            f"（全市场口径已入库跳过 {skipped_n}；封板双检补抓 "
+                            f"{sum(1 for s in pending if s['ts_code'] in full_calib_existing and not codes)} 只）")
             else:
-                pending = [s for s in stocks if s['ts_code'] not in existing or codes]
-                logger.info(f"资金流 {trade_date}：子集 {len(stocks)} 只，待抓 {len(pending)} 只（已入库跳过）")
+                pending = [
+                    s for s in stocks
+                    if s['ts_code'] not in existing or codes
+                    or (self._is_seal_candidate(s, trade_date)
+                        and s['ts_code'] not in existing_seal_codes)
+                ]
+                logger.info(f"资金流 {trade_date}：子集 {len(stocks)} 只，待抓 {len(pending)} 只"
+                            f"（已入库跳过；含封板双检补抓）")
 
+            wall_start = time.time()
             done_count = 0
             failed_timeouts = 0
             rows: List[Dict[str, Any]] = []
             seal_rows: List[Dict[str, Any]] = []
             stats['seal_rows'] = 0
-            # 分批提交：超时率超阈值后对后续批次生效（间隔 ×2）
-            chunk_size = max(self.concurrent_workers * 4, 8)
-            for chunk_start in range(0, len(pending), chunk_size):
-                chunk = pending[chunk_start:chunk_start + chunk_size]
-                with ThreadPoolExecutor(max_workers=self.concurrent_workers) as executor:
-                    futures = {executor.submit(self._process_stock, s, trade_date): s
-                               for s in chunk}
-                    for future in as_completed(futures):
-                        stock = futures[future]
-                        try:
-                            row, seal_row, timed_out = future.result()
-                            if timed_out:
-                                failed_timeouts += 1
-                            if row is not None:
-                                rows.append(row)
-                                stats['stocks_ok'] += 1
-                                stats['total_trades'] += row['stock_count']
-                            else:
+            stats.setdefault('db_batch_commit_ms', 0.0)
+            # 防御性读取（__new__ 构造的测试桩/旧实例缺省回退，语义同 __init__ 配置）
+            reuse_executor = bool(getattr(self, 'reuse_executor', True))
+            batch_commit_size = max(1, int(getattr(self, 'batch_commit_size', 200)))
+            throttle_every = max(1, int(getattr(self, 'throttle_check_every', 32)))
+            max_in_flight = max(self.concurrent_workers * 4, 8)
+            pool: Optional[ThreadPoolExecutor] = (
+                ThreadPoolExecutor(max_workers=self.concurrent_workers)
+                if reuse_executor else None)
+            try:
+                if pool is not None:
+                    # v1.2 §4.7.2-2：整轮单一线程池 + 有界滑动窗口（1 只补交 1 只）
+                    # ——消除原每 chunk 重建线程池的开销；每攒满 batch_commit_size
+                    # 只已完成结果调用一次双表同事务提交（闭合 F9）
+                    pending_list = list(pending)
+                    idx = 0
+                    inflight: Dict[Any, Dict[str, Any]] = {}
+                    while idx < len(pending_list) and len(inflight) < max_in_flight:
+                        s = pending_list[idx]
+                        idx += 1
+                        inflight[pool.submit(self._process_stock, s, trade_date)] = s
+                    while inflight:
+                        ready, _ = wait_futures(set(inflight), return_when=FIRST_COMPLETED)
+                        for future in ready:
+                            stock = inflight.pop(future)
+                            try:
+                                row, seal_row, timed_out = future.result()
+                                if timed_out:
+                                    failed_timeouts += 1
+                                if row is not None:
+                                    rows.append(row)
+                                    stats['stocks_ok'] += 1
+                                    stats['total_trades'] += row['stock_count']
+                                else:
+                                    stats['stocks_failed'] += 1
+                                    stats['failed'].append(stock['ts_code'])
+                                if seal_row is not None:
+                                    seal_rows.append(seal_row)
+                            except Exception as e:
                                 stats['stocks_failed'] += 1
                                 stats['failed'].append(stock['ts_code'])
-                            if seal_row is not None:
-                                seal_rows.append(seal_row)
-                                stats['seal_rows'] = stats.get('seal_rows', 0) + 1
-                        except Exception as e:
-                            stats['stocks_failed'] += 1
-                            stats['failed'].append(stock['ts_code'])
-                            logger.exception(f"{stock.get('ts_code')} 资金流处理异常: {e}")
-                        done_count += 1
-                        if done_count % 25 == 0:
-                            logger.info(f"资金流进度 {done_count}/{len(pending)}，成功 {stats['stocks_ok']}")
-                if (not stats['timeout_throttle'] and done_count >= 10
-                        and failed_timeouts / done_count > self.throttle_on_timeout_pct):
-                    self._interval_holder[0] *= _THROTTLE_FACTOR
-                    stats['timeout_throttle'] = True
-                    logger.warning(f"分笔超时率超 {self.throttle_on_timeout_pct:.0%}，"
-                                   f"请求间隔降速至 {self._interval_holder[0]:.2f}s")
-            if rows:
-                self.db.upsert_money_flows(rows)
-                stats['rows'] = len(rows)
-            if seal_rows:
-                self.db.upsert_seal_stats(seal_rows)
+                                logger.exception(f"{stock.get('ts_code')} 资金流处理异常: {e}")
+                            done_count += 1
+                            if done_count % 25 == 0:
+                                logger.info(f"资金流进度 {done_count}/{len(pending_list)}，"
+                                            f"成功 {stats['stocks_ok']}")
+                            if len(rows) >= batch_commit_size:
+                                self._commit_batch(rows, seal_rows, stats)
+                                rows, seal_rows = [], []
+                            # v1.2 §4.7.2-3（闭合 F12）：每 32 只检查一次累计超时率
+                            if done_count % throttle_every == 0:
+                                self._check_throttle(done_count, failed_timeouts, stats)
+                            while idx < len(pending_list) and len(inflight) < max_in_flight:
+                                s = pending_list[idx]
+                                idx += 1
+                                inflight[pool.submit(self._process_stock, s, trade_date)] = s
+                else:
+                    # 旧分批路径（reuse_executor=false 回滚开关，§5 局部功能回滚）
+                    chunk_size = max(self.concurrent_workers * 4, 8)
+                    for chunk_start in range(0, len(pending), chunk_size):
+                        chunk = pending[chunk_start:chunk_start + chunk_size]
+                        with ThreadPoolExecutor(max_workers=self.concurrent_workers) as executor:
+                            futures = {executor.submit(self._process_stock, s, trade_date): s
+                                       for s in chunk}
+                            for future in as_completed(futures):
+                                stock = futures[future]
+                                try:
+                                    row, seal_row, timed_out = future.result()
+                                    if timed_out:
+                                        failed_timeouts += 1
+                                    if row is not None:
+                                        rows.append(row)
+                                        stats['stocks_ok'] += 1
+                                        stats['total_trades'] += row['stock_count']
+                                    else:
+                                        stats['stocks_failed'] += 1
+                                        stats['failed'].append(stock['ts_code'])
+                                    if seal_row is not None:
+                                        seal_rows.append(seal_row)
+                                except Exception as e:
+                                    stats['stocks_failed'] += 1
+                                    stats['failed'].append(stock['ts_code'])
+                                    logger.exception(f"{stock.get('ts_code')} 资金流处理异常: {e}")
+                                done_count += 1
+                                if done_count % 25 == 0:
+                                    logger.info(f"资金流进度 {done_count}/{len(pending)}，成功 {stats['stocks_ok']}")
+                        if done_count % throttle_every == 0:
+                            self._check_throttle(done_count, failed_timeouts, stats)
+            finally:
+                if pool is not None:
+                    pool.shutdown(wait=True)
+            # 尾批（不足 batch_commit_size 的余量）双表同事务提交
+            if rows or seal_rows:
+                self._commit_batch(rows, seal_rows, stats)
+            stats['rows'] = stats.get('rows', 0)
+            stats['wall_clock_seconds'] = round(time.time() - wall_start, 1)
             result['success'] = stats['stocks_failed'] == 0 and stats['stocks_ok'] > 0
             if not pending:
                 missing_kline_n = int((stats.get('subset') or {}).get('skipped_missing_kline', 0))

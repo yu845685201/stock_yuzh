@@ -14,7 +14,72 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import threading
 import time
 
-from ..data_sources.tdx_api_source import TdxApiUnavailableError
+from ..data_sources.tdx_api_source import TdxApiUnavailableError, TdxEmptyQfqError
+
+# v1.2 §4.6.3（闭合 F8）：前复权全空时的三级成交状态
+QFQ_TRADE_TRADED_MISSING = 'TRADED_QFQ_MISSING'   # 真缺口（当日有成交却无前复权）——高优告警待补
+QFQ_TRADE_NO_TRADE = 'NO_TRADE_QFQ_EMPTY'         # 已核实无成交空态（记诊断台账，不造停牌K线）
+QFQ_TRADE_UNKNOWN = 'TRADE_STATUS_UNKNOWN'        # 证据不足待核（绝不提前豁免或销账）
+
+
+def classify_qfq_empty_trade(raw_list: List[Dict[str, Any]],
+                             raw_probe_ok: bool,
+                             trade_dates: Optional[List[str]],
+                             official_traded_checker: Optional[Callable],
+                             ts_code: str) -> Dict[str, Any]:
+    """前复权全空时的三级成交判定（技术方案 v1.2 §4.6.3，闭合 F8）。
+
+    边界：sync_manager 的 last_qfq_date 仅从本轮 qfq_list 计算（不读库），因此
+    qfq_list=[] 时 last_qfq_date=None，merge_sources 尾部兜底不会（也不允许）
+    启动 raw 写库——his_kline_day 绝不写入无当轮复权锚点的 raw 价格；
+    raw 请求结果仅作当日成交取证。
+
+    Args:
+        raw_list: 原始行情请求结果（qfq 空态后继续调用 raw 的产物）
+        raw_probe_ok: raw 探测是否正常返回（非报错、非未知过期缓存）
+        trade_dates: 本轮目标交易日列表
+        official_traded_checker: 官方盘后包当日成交核验回调
+            ``(ymd, ts_code) -> True|False|None``（None=包未就绪/核验未过）
+        ts_code: 目标证券
+
+    Returns:
+        {'status': 三级状态之一, 'evidence': {...}}（确定性分类，不造停牌 K 线）
+    """
+    as_of = max(trade_dates) if trade_dates else None
+    evidence: Dict[str, Any] = {'as_of': as_of, 'raw_probe_ok': raw_probe_ok}
+    # 证据 1：raw 探测有当日成交行（或官方盘后包有当日成交）→ 真缺口
+    if raw_list and as_of:
+        for r in raw_list:
+            rd = str(r.get('Time') or r.get('time') or r.get('trade_date')
+                     or '')[:10].replace('-', '')
+            if rd == as_of:
+                evidence['raw_today_row'] = {
+                    'date': rd,
+                    'volume': r.get('Volume') if r.get('Volume') is not None
+                    else r.get('volume'),
+                }
+                return {'status': QFQ_TRADE_TRADED_MISSING, 'evidence': evidence}
+    if not raw_probe_ok:
+        evidence['note'] = 'raw 请求失败或返回未知过期缓存——证据不足待核'
+        return {'status': QFQ_TRADE_UNKNOWN, 'evidence': evidence}
+    # 证据 2：官方盘后包交叉核验
+    official_traded: Optional[bool] = None
+    if official_traded_checker is not None and as_of:
+        try:
+            official_traded = official_traded_checker(as_of, ts_code)
+        except Exception as e:
+            evidence['official_checker_error'] = repr(e)[:120]
+            official_traded = None
+    evidence['official_pack_traded'] = official_traded
+    if official_traded is True:
+        return {'status': QFQ_TRADE_TRADED_MISSING, 'evidence': evidence}
+    if official_traded is False:
+        # raw 探测正常且无当日行 + 官方盘后包已完整核验无当日成交 → 无成交空态
+        evidence['note'] = ('raw 无当日行且官方盘后包核验无成交——已核实无成交空态，'
+                            '记入持久化诊断台账，不造停牌K线、不计当日成交漏采')
+        return {'status': QFQ_TRADE_NO_TRADE, 'evidence': evidence}
+    evidence['note'] = '官方盘后包未就绪/校验未过——保持待核状态，绝不提前豁免或销账'
+    return {'status': QFQ_TRADE_UNKNOWN, 'evidence': evidence}
 
 
 class RawFallbackBudget:
@@ -99,6 +164,9 @@ class KlineDaySharedState:
     consecutive_conn_errors: int = 0
     circuit_tripped: bool = False
     circuit_error: str = ''
+    # v1.2 §4.6.3：qfq 源端全空的三级成交判定汇总（THS_QFQ_EMPTY 诊断台账，
+    # sync 完成后随报告展示；TRADED_QFQ_MISSING 为高优告警待补）
+    qfq_empty_verdicts: List[Dict[str, Any]] = field(default_factory=list)
     api_time: float = 0.0
     csv_time: float = 0.0
     db_time: float = 0.0
@@ -133,6 +201,9 @@ class KlineDayDeps:
     circuit_breaker_threshold: int = 20
     stock_plans: Optional[Dict[str, StockFetchPlan]] = None
     explicit_auto_rebase: bool = False
+    # v1.2 §4.6.3：官方盘后包当日成交核验回调 (ymd, ts_code) -> True|False|None
+    # （None=包未发布/未就绪/核验未过；qfq 空态三级判定的证据 2）
+    official_traded_checker: Optional[Callable] = None
 
 
 def _bump_group(group_stats: Dict[str, Dict[str, int]], key: str, outcome: str) -> None:
@@ -272,10 +343,23 @@ def process_one_stock(
     # 抛错时单股失败结果携带 ts_code/请求阶段/错误类别/原始错误摘要
     qfq_stage = 'qfq_full' if eff_fetch_full else 'qfq_tail'
     raw_stage = 'raw_full' if eff_fetch_full else 'raw_tail'
+    qfq_empty_error: Optional[TdxEmptyQfqError] = None
     try:
         qfq_list = (deps.tdx_api_source.get_kline_qfq_full(api_code)
                     if eff_fetch_full
                     else deps.tdx_api_source.get_kline_qfq_tail(api_code, eff_tail_limit))
+    except TdxEmptyQfqError as e:
+        # v1.2 §4.6.3（闭合 F8）：源端空前复权——确定性业务空态而非中间件故障。
+        # qfq_list=[] 时 last_qfq_date=None（仅由本轮 qfq_list 计算），merge_sources
+        # 尾部兜底不会（也不允许）启动 raw 写库；继续 raw 请求仅作当日成交取证，
+        # 随后按三级分类输出 TRADED_QFQ_MISSING / NO_TRADE_QFQ_EMPTY / TRADE_STATUS_UNKNOWN
+        qfq_list = []
+        qfq_empty_error = e
+        with ctx.circuit_lock:
+            # 空态不计 biz 故障（不喂熔断）；组统计记 ok（确定性业务态）
+            _bump_group(ctx.group_stats, f'qfq|{market_seg}', 'ok')
+        deps.logger.warning(
+            f"源端空前复权（THS_QFQ_EMPTY）: {ts_code}——raw 仅作成交取证，三级判定待输出")
     except TdxApiUnavailableError as e:
         return _tdx_unavailable_result(ts_code, e, qfq_stage, ctx, deps,
                                        local_source_missing, fetch_start, market_seg)
@@ -376,6 +460,20 @@ def process_one_stock(
             empty_anomalies.append({
                 'ts_code': ts_code, 'type': 'raw_source_empty',
                 'note': 'raw 源空（F11③：raw_revision 检测本轮失效，仅报告可见）'})
+        # v1.2 §4.6.3（闭合 F8）：qfq 源端全空 → 三级成交判定（raw 仅作取证）
+        if qfq_empty_error is not None and len(empty_anomalies) < 200:
+            verdict = classify_qfq_empty_trade(
+                raw_list, raw_probe_ok=not local_source_missing.get('raw_empty'),
+                trade_dates=eff_trade_dates,
+                official_traded_checker=deps.official_traded_checker,
+                ts_code=ts_code)
+            verdict['ts_code'] = ts_code
+            verdict['type'] = 'qfq_empty_trade_status'
+            empty_anomalies.append(verdict)
+            deps.logger.warning(
+                f"qfq 全空三级判定 {ts_code}: {verdict['status']}"
+                f"（{verdict.get('evidence', {}).get('note', '')}）")
+            ctx.qfq_empty_verdicts.append(verdict)
         return {
             'ts_code': ts_code,
             'records': 0,

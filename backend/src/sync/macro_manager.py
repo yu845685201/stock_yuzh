@@ -76,15 +76,33 @@ class MacroManager:
                 latest = max(r['trade_date'] for r in rows)
                 if not dry_run:
                     self.db.upsert_macro_indicators(self._to_rows(code, rows))
-                # T-07：按指标频度标定陈旧告警（日频 >7 天 / 月频 >90 天），消除静默滞后
-                freq = INDICATOR_META.get(code, ('', '', '月'))[2]
-                stale = False
+                # T-07 + v1.2 §4.5.1：三层时效判定——官方发布日程优先（精确源名见
+                # _to_rows），无官方日程回退保守窗口；日频 8 档 SHIBOR 统一 5 天
                 try:
-                    dt_l = datetime.strptime(str(latest)[:8], '%Y%m%d').date()
-                    lag_d = (datetime.now().date() - dt_l).days
-                    stale = lag_d > (7 if freq == '日' else 90)
+                    from .collection_quality_policy import (
+                        evaluate_macro_freshness, load_macro_release_calendar,
+                        MACRO_SOURCE_STALE,
+                    )
+                    verdict = evaluate_macro_freshness(
+                        code=code,
+                        latest_stat_period=(self._to_rows(code, rows[-1:])
+                                            or [{}])[0].get('stat_period'),
+                        latest_trade_date=str(latest)[:8],
+                        cutoff_at=datetime.now(),
+                        calendar=self._release_calendar
+                        if getattr(self, '_release_calendar', None) is not None
+                        else load_macro_release_calendar(),
+                    )
+                    stale = verdict['level'] == MACRO_SOURCE_STALE
                 except Exception:
-                    stale = False
+                    # 兜底：官方日程加载失败回退固定频度窗口（5/90）
+                    freq = INDICATOR_META.get(code, ('', '', '月'))[2]
+                    try:
+                        dt_l = datetime.strptime(str(latest)[:8], '%Y%m%d').date()
+                        lag_d = (datetime.now().date() - dt_l).days
+                        stale = lag_d > (5 if freq == '日' else 90)
+                    except Exception:
+                        stale = False
                 # 行数报「拉取处理行数」——execute_batch 的 rowcount 只反映末条
                 # 语句（ON CONFLICT 语义），不可作入库量（以查库为准）
                 stats[code] = {'status': 'ok', 'rows': len(rows),
@@ -184,7 +202,17 @@ class MacroManager:
             out.append({'trade_date': r['trade_date'], 'indicator_code': eff_code,
                         'value': r['value'], 'unit': unit or None,
                         'period': freq or None,
-                        'source': r.get('source') or 'eastmoney/jin10'})
+                        # v1.2 §4.5.2：精确源名（各抓取分支显式标记，行内自带优先）
+                        'source': r.get('source') or 'eastmoney_dc',
+                        # v1.2 §4.5.2 增量列：stat_period/published_at 由源分支
+                        # 结合原始字段回填（缺省 None 留空待核，绝不强行截断日期）
+                        'stat_period': r.get('stat_period'),
+                        'published_at': r.get('published_at'),
+                        'first_observed_at': None,
+                        # 新采集行：无精确发布时刻 → SYSTEM_OBSERVED（系统首次观察；
+                        # 源分支显式提供 published_at 时可升级 SOURCE_TIMESTAMP）
+                        'availability_basis': r.get('availability_basis') or 'SYSTEM_OBSERVED',
+                        })
         return out
 
     def _write_report(self, result: Dict[str, Any]) -> Optional[str]:

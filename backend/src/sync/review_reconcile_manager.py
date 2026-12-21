@@ -334,6 +334,21 @@ class ReviewReconcileManager:
                                  applied: bool = False) -> str:
         """落盘单日盘后包对账清单（tmp/kline_day_reconcile_<ymd>.json）。"""
         from .review_common import save_manifest, tmp_dir
+        missing_untraded = sorted(set(inspect_res.get('missing_untraded') or []))
+        missing_untraded_names: Dict[str, str] = {}
+        if missing_untraded:
+            # 对账名单通常很小，一次回查即可把首页质量说明从代码补成代码+简称。
+            try:
+                rows = self.db.fetch_all(
+                    "SELECT ts_code, stock_name FROM base_stock_info "
+                    "WHERE ts_code = ANY(%s)", (missing_untraded,))
+                for row in rows or []:
+                    code = str(row.get('ts_code') or '').strip()
+                    name = str(row.get('stock_name') or '').strip()
+                    if code and name:
+                        missing_untraded_names[code] = name
+            except Exception as exc:  # 名称增强失败不应影响对账主结果落盘
+                logger.warning('%s 对账缺口简称回查失败（保留代码）: %s', ymd, exc)
         payload = {
             'trade_date': ymd,
             'applied': bool(applied),
@@ -345,7 +360,8 @@ class ReviewReconcileManager:
                 set(inspect_res.get('missing_traded_sh_sz') or [])
                 | set(inspect_res.get('missing_traded_bj') or [])
             ),
-            'missing_untraded': sorted(set(inspect_res.get('missing_untraded') or [])),
+            'missing_untraded': missing_untraded,
+            'missing_untraded_names': missing_untraded_names,
             'price_diff_codes': sorted(set(inspect_res.get('price_diff_codes') or [])),
             'volume_diff_codes': sorted(set(inspect_res.get('volume_diff_codes') or [])),
             'clean': bool(inspect_res.get('clean')),

@@ -151,51 +151,6 @@ def sync_trade_calendar(ctx, start_year, end_year):
     )
 
 
-@cli.command()
-@csv_db_options
-@kline_range_options
-@click.pass_context
-def sync_kline_1min(ctx, no_csv, no_db, init_mode, start_date, end_date, codes):
-    """同步1分钟K线数据"""
-    save_to_csv = not no_csv
-    save_to_db = not no_db
-
-    if (start_date and not end_date) or (end_date and not start_date):
-        click.echo("\n✗ 错误: --start-date和--end-date必须同时指定")
-        return
-
-    click.echo("开始同步1分钟K线数据...")
-    click.echo(f"  - 保存到CSV: {'是' if save_to_csv else '否'}")
-    click.echo(f"  - 保存到数据库: {'是' if save_to_db else '否'}")
-
-    if init_mode:
-        click.echo("  - 采集模式: 数据初始化（全量股票全时段）")
-    elif start_date and end_date:
-        click.echo(f"  - 采集模式: 指定日期范围（{start_date} ~ {end_date}）")
-    else:
-        click.echo("  - 采集模式: 增量更新（当天）")
-
-    ts_codes = parse_codes(codes)
-    if ts_codes:
-        click.echo(f"  - 指定股票: {len(ts_codes)}只")
-
-    sync_manager = SyncManager(ctx.obj['config_manager'])
-    result = sync_manager.sync_kline_1min(
-        init_mode=init_mode,
-        start_date=start_date,
-        end_date=end_date,
-        ts_codes=ts_codes,
-        save_to_csv=save_to_csv,
-        save_to_db=save_to_db
-    )
-
-    render_sync_result(
-        result,
-        success_title="✓ 1分钟K线同步完成!",
-        fail_title="✗ 1分钟K线同步失败!",
-        show_duration=True,
-        show_report=True
-    )
 
 
 @cli.command()
@@ -248,62 +203,10 @@ def sync_kline_day(ctx, no_csv, no_db, init_mode, start_date, end_date, codes, f
     )
 
 
-@cli.command()
-@click.option('--init', 'init_mode', is_flag=True, help='数据初始化模式，采集全量股票全时段')
-@click.option('--codes', help='指定股票ts_code列表，逗号分隔（如: sz.000001,sh.600000）')
-@click.pass_context
-def sync_anal_kline_rise_25pre(ctx, init_mode, codes):
-    """生成立体K线数据"""
-    if init_mode:
-        click.echo("开始生成立体K线数据（初始化模式）...")
-    else:
-        click.echo("开始生成立体K线数据（日常更新）...")
-
-    ts_codes = parse_codes(codes)
-    if ts_codes:
-        click.echo(f"  - 指定股票: {len(ts_codes)}只")
-
-    sync_manager = SyncManager(ctx.obj['config_manager'])
-    result = sync_manager.sync_anal_kline_rise_25pre(
-        init_mode=init_mode,
-        ts_codes=ts_codes
-    )
-
-    render_sync_result(
-        result,
-        success_title="✓ 立体K线生成完成!",
-        fail_title="✗ 立体K线生成失败!",
-        show_duration=False,
-        show_report=True
-    )
 
 
-@cli.command()
-@click.pass_context
-def sync_kline_1min_migrate(ctx):
-    """迁移1分钟K线为按天分区表"""
-    click.echo("开始迁移1分钟K线分区表...")
-    db_conn = DatabaseConnection(ctx.obj['config_manager'])
-    try:
-        db_conn.migrate_his_kline_1min_partitions()
-        click.echo("✓ 迁移完成")
-    except Exception as e:
-        click.echo(f"✗ 迁移失败: {e}")
-        sys.exit(1)
 
 
-@cli.command()
-@click.pass_context
-def sync_kline_1min_rollback(ctx):
-    """回滚1分钟K线分区表"""
-    click.echo("开始回滚1分钟K线分区表...")
-    db_conn = DatabaseConnection(ctx.obj['config_manager'])
-    try:
-        db_conn.rollback_his_kline_1min_partitions()
-        click.echo("✓ 回滚完成")
-    except Exception as e:
-        click.echo(f"✗ 回滚失败: {e}")
-        sys.exit(1)
 
 
 @cli.command('sync-shares-xdxr')

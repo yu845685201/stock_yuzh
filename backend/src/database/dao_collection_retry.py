@@ -81,6 +81,43 @@ def _merge_missing_scope(existing: Any,
 EXCHANGE_DOMAIN_SOURCES = {'disclosure', 'lhb', 'margin', 'etf_scale', 'option'}
 DOMAIN_EXCHANGE = 'exchange'
 
+# 结算类别（技术方案 v1.2 §4.1.3 四分法重试预算；与 collection_quality_policy
+# 的 SettlementKind 对齐，此处用字符串避免 DAO 层反向依赖 sync 策略模块）
+SETTLE_DONE = 'DONE'
+SETTLE_PROGRESS = 'PROGRESS'
+SETTLE_WAIT_PUBLICATION = 'WAIT_PUBLICATION'
+SETTLE_DEGRADED_PROBE = 'DEGRADED_PROBE'
+SETTLE_TRANSIENT_ERROR = 'TRANSIENT_ERROR'
+SETTLE_NO_PROGRESS = 'NO_PROGRESS'
+_SETTLE_KINDS = {SETTLE_DONE, SETTLE_PROGRESS, SETTLE_WAIT_PUBLICATION,
+                 SETTLE_DEGRADED_PROBE, SETTLE_TRANSIENT_ERROR, SETTLE_NO_PROGRESS}
+
+
+def build_retry_key(partition_key: str, action: str = 'SOURCE_RETRY',
+                    scope_key: str = 'full') -> str:
+    """统一补采键构造器（技术方案 v1.2 §4.1.3，闭合 F4）。
+
+    ``partition_key`` 必须符合 5/6 段竖线规范
+    （``日期|市场|交易所|数据集|子数据集[|代码]``，collection_contracts.
+    build_partition_key 产物）。日期、市场、数据集必填；六段逐标的键还要求代码。
+    交易所和子数据集可为空，以支持全市场非分交易所数据源；任意段仍禁止字面 ``None``。
+    retry_key = ``{partition_key}|{action}|{scope_key}``——同一分区不同动作/范围
+    的待办互不串键。
+    """
+    if not partition_key or not str(partition_key).strip():
+        raise ValueError('build_retry_key: partition_key 不能为空（禁止 None|... 串键）')
+    pk = str(partition_key).strip()
+    parts = pk.split('|')
+    required_indices = (0, 1, 3, 5) if len(parts) == 6 else (0, 1, 3)
+    if (len(parts) not in (5, 6)
+            or any(not parts[i].strip() for i in required_indices)
+            or any(part.strip().lower() == 'none' for part in parts)):
+        raise ValueError(
+            f'build_retry_key: partition_key 不符合 5/6 段规范: {pk!r}')
+    if not action or '|' in action or not scope_key or '|' in scope_key:
+        raise ValueError(f'build_retry_key: action/scope_key 非法: {action!r}/{scope_key!r}')
+    return f'{pk}|{action}|{scope_key}'
+
 
 def domain_for_source(source: str) -> Optional[str]:
     """源 → 共享请求域；交易所系源归 exchange 域，其余各自独立（无共享域冷却）"""
@@ -107,6 +144,10 @@ class CollectionRetryDaoMixin:
                 retry_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 attempts INTEGER NOT NULL DEFAULT 0,
                 max_attempts INTEGER NOT NULL DEFAULT 3,
+                progress_rounds INTEGER NOT NULL DEFAULT 0,
+                max_progress_rounds INTEGER NOT NULL DEFAULT 50,
+                no_progress_attempts INTEGER NOT NULL DEFAULT 0,
+                deadline_at TIMESTAMPTZ,
                 status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
                 lease_token VARCHAR(36),
                 lease_owner VARCHAR(128),
@@ -134,6 +175,14 @@ class CollectionRetryDaoMixin:
         "ALTER TABLE sync_domain_cooldown ADD COLUMN IF NOT EXISTS slot_until TIMESTAMPTZ",
     ]
 
+    # v1.2 四分法预算增量列（技术方案 §4.1.3；与迁移 SQL 20261209 同步，幂等补列）
+    _V12_ALTER_DDL: List[str] = [
+        "ALTER TABLE sync_collection_retry ADD COLUMN IF NOT EXISTS progress_rounds INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE sync_collection_retry ADD COLUMN IF NOT EXISTS max_progress_rounds INTEGER NOT NULL DEFAULT 50",
+        "ALTER TABLE sync_collection_retry ADD COLUMN IF NOT EXISTS no_progress_attempts INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE sync_collection_retry ADD COLUMN IF NOT EXISTS deadline_at TIMESTAMPTZ",
+    ]
+
     _RETRY_INDEX_DDL: List[str] = [
         "CREATE UNIQUE INDEX IF NOT EXISTS uk_sync_retry_key "
         "ON sync_collection_retry (retry_key)",
@@ -145,7 +194,7 @@ class CollectionRetryDaoMixin:
     ]
 
     def ensure_collection_retry_tables(self) -> None:
-        """补采待办/域冷却建表兜底（幂等；DDL 同步维护在 doc/migrations/20261120_*.sql）"""
+        """补采控制表 ensure 完成（幂等；DDL 同步维护在 doc/migrations/20261209_*.sql）"""
         with self.get_connection() as conn:
             with conn.cursor() as cursor:
                 for ddl in self._RETRY_TABLE_DDL.values():
@@ -153,6 +202,8 @@ class CollectionRetryDaoMixin:
                 for idx in self._RETRY_INDEX_DDL:
                     cursor.execute(idx)
                 for ddl in self._GATE_ALTER_DDL:
+                    cursor.execute(ddl)
+                for ddl in self._V12_ALTER_DDL:
                     cursor.execute(ddl)
             conn.commit()
         logger.info('补采控制表 ensure 完成（sync_collection_retry/sync_domain_cooldown）')
@@ -176,12 +227,24 @@ class CollectionRetryDaoMixin:
         （尽快可试）、missing_scope 合并（标量覆盖/列表并集，防两批子项互覆）、
         attempts 不重置；DONE 的任务重新打开（新一轮缺口）。
 
-        ``sub_key``：子分区键（附件/席位/年度窗等子项缺口，方案 §4.3），
-        非空时 retry_key 为 ``{dataset}|{market}|{target_date}|{sub_key}``。
+        ``sub_key``：子分区键（附件/席位/年度窗等子项缺口，方案 §4.3）。
+
+        retry_key 构造（技术方案 v1.2 §4.1.3 统一键）：
+        - 传入 ``partition_key``（5/6 段）→ ``build_retry_key(partition_key, action,
+          sub_key or 'full')``——同一分区的待办与 advisory lock 共享同一逻辑身份；
+        - 未传 partition_key 的旧调用方 → 旧格式 ``{dataset}|{market}|{target_date}
+          [|{sub_key}]``（存量兼容；dataset/target_date 为空直接拒绝，严禁 'None|...'）。
         """
-        retry_key = f'{dataset}|{market}|{target_date}'
-        if sub_key:
-            retry_key = f'{retry_key}|{sub_key}'
+        if partition_key:
+            retry_key = build_retry_key(partition_key, action, sub_key or 'full')
+        else:
+            if not dataset or not target_date or not market:
+                raise ValueError(
+                    'register_retry_tx: dataset/target_date/market 均不得为空'
+                    f'（dataset={dataset!r}, target_date={target_date!r}, market={market!r}）')
+            retry_key = f'{dataset}|{market}|{target_date}'
+            if sub_key:
+                retry_key = f'{retry_key}|{sub_key}'
         with conn.cursor() as cursor:
             # 幂等合并：先锁行取已有 missing_scope，Python 合并后写回
             cursor.execute(
@@ -268,36 +331,53 @@ class CollectionRetryDaoMixin:
 
     # ---------- 子项缺口（SCOPE_RETRY）读取与就地结清（限流方案 §4.3） ----------
 
+    @staticmethod
+    def _scope_retry_keys(dataset: str, target_date: str, sub_key: str,
+                          partition_key: Optional[str] = None) -> List[str]:
+        """子项缺口候选键（新键优先，旧键兜底——迁移期两代键并存读取）"""
+        keys: List[str] = []
+        if partition_key:
+            keys.append(build_retry_key(partition_key, 'SCOPE_RETRY', sub_key or 'full'))
+        keys.append(f'{dataset}|CN|{target_date}|{sub_key}')
+        return keys
+
     def pending_scope_retry(self, dataset: str, target_date: str,
-                            sub_key: str) -> Optional[Dict[str, Any]]:
+                            sub_key: str,
+                            partition_key: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """查询未结子项缺口任务（PENDING/LEASED；席位/增强口径等待办存在性判断）"""
+        keys = self._scope_retry_keys(dataset, target_date, sub_key, partition_key)
         rows = self.execute_query(
             "SELECT retry_id, retry_key, dataset, target_date, action, missing_scope, "
             "attempts, max_attempts FROM sync_collection_retry "
-            "WHERE retry_key = %s AND status IN ('PENDING', 'LEASED') "
+            "WHERE retry_key IN %s AND status IN ('PENDING', 'LEASED') "
             "ORDER BY updated_at DESC LIMIT 1",
-            (f'{dataset}|CN|{target_date}|{sub_key}',))
+            (tuple(keys),))
         return rows[0] if rows else None
 
     def scope_retry_missing_scope(self, dataset: str, target_date: str,
-                                  sub_key: str) -> Optional[Dict[str, Any]]:
+                                  sub_key: str,
+                                  partition_key: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """取未结子项缺口的 missing_scope（补采只处理缺失范围的依据）"""
-        task = self.pending_scope_retry(dataset, target_date, sub_key)
+        task = self.pending_scope_retry(dataset, target_date, sub_key,
+                                        partition_key=partition_key)
         if not task:
             return None
         return task.get('missing_scope') or None
 
-    def complete_scope_retry(self, dataset: str, target_date: str, sub_key: str) -> bool:
+    def complete_scope_retry(self, dataset: str, target_date: str, sub_key: str,
+                             partition_key: Optional[str] = None) -> bool:
         """子项缺口结清（就地 DONE；幂等，仅对未结任务生效）。
 
-        注意：若该任务正被补采领取器租约执行，此处仍会结清——双方都以
-        "实际补齐"为准，领取器侧 complete_retry 对非 LEASED 行返回 STALE 丢弃。"""
+        注意：此方法仅供"无租约上下文"的旁路核对兜底使用；补采执行器的正常
+        结清必须走 finalize_source_run → complete_retry_tx（技术方案 v1.2 §4.1.2，
+        私自销账入口已收口）。"""
+        keys = self._scope_retry_keys(dataset, target_date, sub_key, partition_key)
         rows = self.execute_query(
             "UPDATE sync_collection_retry SET status = 'DONE', lease_token = NULL, "
             "lease_owner = NULL, lease_until = NULL, updated_at = NOW() "
-            "WHERE retry_key = %s AND status IN ('PENDING', 'LEASED') "
+            "WHERE retry_key IN %s AND status IN ('PENDING', 'LEASED') "
             "RETURNING retry_id",
-            (f'{dataset}|CN|{target_date}|{sub_key}',))
+            (tuple(keys),))
         return bool(rows)
 
     # ---------- 领取与完成（短事务；§5.1 租约与 token） ----------
@@ -309,6 +389,9 @@ class CollectionRetryDaoMixin:
         - 只领 PENDING（或租约过期的 LEASED——过期租约可重领，§5.1）
         - retry_at <= NOW() 且 domain 冷却已过（无域冷却记录视为无冷却）
         - FOR UPDATE SKIP LOCKED：多领取器并发不重复领取
+        - v1.2 §4.1.3：领取**不再盲目 attempts + 1**（仅设置租约）——错误计数
+          统一在 complete_retry_tx 按 settlement_kind 四分法结算，有进度追赶
+          与等待发布不再消耗错误重试额度
         """
         lease_until = datetime.now(timezone.utc) + timedelta(seconds=lease_seconds)
         rows: List[Dict[str, Any]] = []
@@ -317,7 +400,9 @@ class CollectionRetryDaoMixin:
                 cursor.execute("""
                     SELECT r.retry_id, r.retry_key, r.dataset, r.source, r.target_date,
                            r.market, r.partition_key, r.action, r.reason, r.missing_scope,
-                           r.domain, r.attempts, r.max_attempts, r.parent_job_id, r.last_error
+                           r.domain, r.attempts, r.max_attempts, r.parent_job_id, r.last_error,
+                           r.progress_rounds, r.max_progress_rounds, r.no_progress_attempts,
+                           r.deadline_at
                     FROM sync_collection_retry r
                     LEFT JOIN sync_domain_cooldown d ON d.domain = r.domain
                     WHERE (r.status = 'PENDING'
@@ -336,7 +421,7 @@ class CollectionRetryDaoMixin:
                     cursor.execute("""
                         UPDATE sync_collection_retry
                         SET status = 'LEASED', lease_token = %s, lease_owner = %s,
-                            lease_until = %s, attempts = attempts + 1, updated_at = NOW()
+                            lease_until = %s, updated_at = NOW()
                         WHERE retry_id = %s
                           AND (status = 'PENDING'
                                OR (status = 'LEASED' AND lease_until < NOW()))
@@ -350,10 +435,156 @@ class CollectionRetryDaoMixin:
             conn.commit()
         return rows
 
+    # ---------- 事务内租约校验与四分法结算（技术方案 v1.2 §4.1.2，闭合 F2） ----------
+
+    def verify_retry_lease_tx(self, conn: Any, retry_id: str,
+                              lease_token: str) -> Optional[Dict[str, Any]]:
+        """事务内锁行校验租约（finalize_source_run 第一步；内部不 commit）。
+
+        ``FOR UPDATE`` 锁行 + 双重校验（状态 LEASED、token 匹配、租约未过期）。
+        返回 None 表示租约已失效（被另一 worker 重领或已完成）——调用方必须
+        立即回滚并丢弃内存暂存结果，确保过期 worker 绝不覆盖有效结果。
+        """
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cursor:
+            cursor.execute("""
+                SELECT retry_id, retry_key, partition_key, attempts, max_attempts,
+                       progress_rounds, max_progress_rounds, no_progress_attempts,
+                       deadline_at
+                FROM sync_collection_retry
+                WHERE retry_id = %s AND status = 'LEASED'
+                  AND lease_token = %s AND lease_until >= NOW()
+                FOR UPDATE
+            """, (retry_id, lease_token))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def complete_retry_tx(self, conn: Any, retry_id: str, lease_token: str,
+                          settlement_kind: str,
+                          error: Optional[str] = None,
+                          delay_seconds: Optional[int] = None,
+                          updated_scope: Optional[Dict[str, Any]] = None) -> str:
+        """事务内按结算类别收尾待办（四分法重试预算，§4.1.3；内部不 commit）。
+
+        前置：本事务内已先调用 :meth:`verify_retry_lease_tx` 锁行验租约成功。
+
+        Args:
+            settlement_kind: DONE / PROGRESS / WAIT_PUBLICATION / DEGRADED_PROBE /
+                TRANSIENT_ERROR / NO_PROGRESS（兼容旧 'REQUEUED'=TRANSIENT_ERROR）
+            delay_seconds: 重排延迟（WAIT_PUBLICATION 由调用方按
+                ``not_due_until + 5min - NOW()`` 折算传入；PROGRESS 默认 300s；
+                TRANSIENT_ERROR/NO_PROGRESS 默认 1800s）
+            updated_scope: 需合并回 missing_scope 的更新范围（可空）
+
+        Returns:
+            'DONE' | 'PROGRESS_REQUEUED' | 'PROGRESS_CAPPED' | 'WAIT_PUBLICATION'
+            | 'DEGRADED_PROBE' | 'REQUEUED' | 'FAILED_MAX' | 'STALE'
+        """
+        kind = ('TRANSIENT_ERROR' if settlement_kind == 'REQUEUED'
+                else str(settlement_kind).upper())
+        if kind not in _SETTLE_KINDS:
+            raise ValueError(f'complete_retry_tx: 非法结算类别 {settlement_kind!r}')
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT attempts, max_attempts, progress_rounds, max_progress_rounds, "
+                "no_progress_attempts, missing_scope "
+                "FROM sync_collection_retry "
+                "WHERE retry_id = %s AND status = 'LEASED' AND lease_token = %s "
+                "FOR UPDATE",
+                (retry_id, lease_token))
+            row = cursor.fetchone()
+            if not row:
+                return 'STALE'
+            (attempts, max_attempts, progress_rounds, max_progress_rounds,
+             no_progress_attempts, existing_scope) = row
+            merged_scope = _merge_missing_scope(existing_scope, updated_scope)
+
+            if kind == SETTLE_DONE:
+                cursor.execute("""
+                    UPDATE sync_collection_retry
+                    SET status = 'DONE', lease_token = NULL, lease_owner = NULL,
+                        lease_until = NULL, last_error = NULL, updated_at = NOW()
+                    WHERE retry_id = %s
+                """, (retry_id,))
+                return 'DONE'
+
+            if kind == SETTLE_PROGRESS:
+                # 有实质推进：不扣 attempts，进度轮次 +1、停滞清零
+                new_rounds = int(progress_rounds or 0) + 1
+                if new_rounds >= int(max_progress_rounds or 50):
+                    cursor.execute("""
+                        UPDATE sync_collection_retry
+                        SET status = 'FAILED', lease_token = NULL, lease_owner = NULL,
+                            lease_until = NULL, progress_rounds = %s,
+                            no_progress_attempts = 0, last_error = %s, updated_at = NOW()
+                        WHERE retry_id = %s
+                    """, (new_rounds,
+                          error or '进度轮次封顶（max_progress_rounds），保留缺口人工处理',
+                          retry_id))
+                    return 'PROGRESS_CAPPED'
+                delay = delay_seconds if delay_seconds is not None else 300
+                cursor.execute("""
+                    UPDATE sync_collection_retry
+                    SET status = 'PENDING', lease_token = NULL, lease_owner = NULL,
+                        lease_until = NULL, progress_rounds = %s,
+                        no_progress_attempts = 0, missing_scope = %s,
+                        retry_at = NOW() + (%s || ' seconds')::interval,
+                        last_error = %s, updated_at = NOW()
+                    WHERE retry_id = %s
+                """, (new_rounds,
+                      _j(merged_scope) if merged_scope is not None else None,
+                      str(delay), error, retry_id))
+                return 'PROGRESS_REQUEUED'
+
+            if kind in (SETTLE_WAIT_PUBLICATION, SETTLE_DEGRADED_PROBE):
+                # 等待发布 / 降级探活：不扣 attempts，按调用方折算的延迟重排
+                delay = delay_seconds if delay_seconds is not None else 3600
+                cursor.execute("""
+                    UPDATE sync_collection_retry
+                    SET status = 'PENDING', lease_token = NULL, lease_owner = NULL,
+                        lease_until = NULL, missing_scope = %s,
+                        retry_at = NOW() + (%s || ' seconds')::interval,
+                        last_error = %s, updated_at = NOW()
+                    WHERE retry_id = %s
+                """, (_j(merged_scope) if merged_scope is not None else None,
+                      str(delay), error, retry_id))
+                return kind
+
+            # TRANSIENT_ERROR / NO_PROGRESS：扣错误额度；NO_PROGRESS 记停滞
+            attempts = int(attempts or 0) + 1
+            no_progress = (int(no_progress_attempts or 0) + 1
+                           if kind == SETTLE_NO_PROGRESS else no_progress_attempts)
+            if attempts >= int(max_attempts or 3):
+                cursor.execute("""
+                    UPDATE sync_collection_retry
+                    SET status = 'FAILED', lease_token = NULL, lease_owner = NULL,
+                        lease_until = NULL, attempts = %s, no_progress_attempts = %s,
+                        missing_scope = %s, last_error = %s, updated_at = NOW()
+                    WHERE retry_id = %s
+                """, (attempts, no_progress,
+                      _j(merged_scope) if merged_scope is not None else None,
+                      error, retry_id))
+                return 'FAILED_MAX'
+            delay = delay_seconds if delay_seconds is not None else 1800
+            cursor.execute("""
+                UPDATE sync_collection_retry
+                SET status = 'PENDING', lease_token = NULL, lease_owner = NULL,
+                    lease_until = NULL, attempts = %s, no_progress_attempts = %s,
+                    missing_scope = %s,
+                    retry_at = NOW() + (%s || ' seconds')::interval,
+                    last_error = %s, updated_at = NOW()
+                WHERE retry_id = %s
+            """, (attempts, no_progress,
+                  _j(merged_scope) if merged_scope is not None else None,
+                  str(delay), error, retry_id))
+            return 'REQUEUED'
+
     def complete_retry(self, retry_id: str, lease_token: str, success: bool,
                        error: Optional[str] = None,
                        requeue_delay_seconds: Optional[int] = None) -> str:
-        """确认完成（§5.1：确认完成前在同一事务校验有效 token，失效响应直接丢弃）。
+        """确认完成（旧接口薄包装：独立短事务；非 finalize 流程兼容用）。
+
+        补采执行器的正常收尾必须走 finalize_source_run → verify_retry_lease_tx +
+        complete_retry_tx（同一事务，闭合 F2），不得再用本方法销账。
 
         Returns:
             'DONE' | 'REQUEUED' | 'FAILED_MAX' | 'STALE'（token 失效或已非 LEASED）
@@ -361,45 +592,13 @@ class CollectionRetryDaoMixin:
         outcome = 'STALE'
         with self.get_connection() as conn:
             try:
-                with conn.cursor() as cursor:
-                    cursor.execute(
-                        "SELECT attempts, max_attempts FROM sync_collection_retry "
-                        "WHERE retry_id = %s AND status = 'LEASED' AND lease_token = %s "
-                        "FOR UPDATE",
-                        (retry_id, lease_token))
-                    row = cursor.fetchone()
-                    if row:
-                        attempts, max_attempts = row
-                        if success:
-                            cursor.execute("""
-                                UPDATE sync_collection_retry
-                                SET status = 'DONE', lease_token = NULL,
-                                    lease_owner = NULL, lease_until = NULL,
-                                    last_error = NULL, updated_at = NOW()
-                                WHERE retry_id = %s
-                            """, (retry_id,))
-                            outcome = 'DONE'
-                        elif attempts >= max_attempts:
-                            # 到重试上限后保留缺口和错误，报告提示人工处理（§5.1）
-                            cursor.execute("""
-                                UPDATE sync_collection_retry
-                                SET status = 'FAILED', lease_token = NULL,
-                                    lease_owner = NULL, lease_until = NULL,
-                                    last_error = %s, updated_at = NOW()
-                                WHERE retry_id = %s
-                            """, (error, retry_id))
-                            outcome = 'FAILED_MAX'
-                        else:
-                            delay = requeue_delay_seconds or 1800
-                            cursor.execute("""
-                                UPDATE sync_collection_retry
-                                SET status = 'PENDING', lease_token = NULL,
-                                    lease_owner = NULL, lease_until = NULL,
-                                    retry_at = NOW() + (%s || ' seconds')::interval,
-                                    last_error = %s, updated_at = NOW()
-                                WHERE retry_id = %s
-                            """, (str(delay), error, retry_id))
-                            outcome = 'REQUEUED'
+                if self.verify_retry_lease_tx(conn, retry_id, lease_token) is None:
+                    conn.rollback()
+                    return 'STALE'
+                outcome = self.complete_retry_tx(
+                    conn, retry_id, lease_token,
+                    SETTLE_DONE if success else SETTLE_TRANSIENT_ERROR,
+                    error=error, delay_seconds=requeue_delay_seconds)
                 conn.commit()
             except Exception:
                 conn.rollback()

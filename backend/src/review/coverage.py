@@ -151,7 +151,7 @@ def _missing_reasons(as_of: str, missing: set,
     return out
 
 
-def coverage_facts(as_of: str, cs_today) -> Dict[str, Any]:
+def coverage_facts(as_of: str, cs_today, reader=None) -> Dict[str, Any]:
     """锚定日采集覆盖事实（聚合层单次计算，首页/正文/meta 共用）。
 
     Args:
@@ -200,6 +200,10 @@ def coverage_facts(as_of: str, cs_today) -> Dict[str, Any]:
         'reconciled_traded_zero_gap': reconciled_zero_gap,
         'reconcile_missing_traded': len(reconcile.get('missing_traded') or []) if reconciled_ok else None,
         'reconcile_missing_untraded': len(reconcile.get('missing_untraded') or []) if reconciled_ok else None,
+        'reconcile_missing_untraded_names': dict(
+            reconcile.get('missing_untraded_names') or {}) if reconciled_ok else {},
+        '_reconcile_missing_untraded_codes': sorted(
+            set(reconcile.get('missing_untraded') or [])) if reconciled_ok else [],
         'n_expected': None, 'n_scope_all': None, 'n_exempt_inactive': None,
         'n_rows': None, 'n_traded': None,
         'n_valid_change': None, 'n_up': None,
@@ -208,6 +212,32 @@ def coverage_facts(as_of: str, cs_today) -> Dict[str, Any]:
         'up_ratio_valid': None, 'up_ratio_scope': None, 'up_ratio_scope_upper': None,
         'missing_reasons': None, 'missing_reason_source': None,
     }
+    # 兼容旧版对账清单：先从本次截面回挂简称，再仅针对仍缺名的代码回查
+    # base_stock_info。名称增强失败不影响覆盖计数和代码展示。
+    if reconciled_ok and cs_today is not None and not cs_today.empty \
+            and 'stock_name' in cs_today.columns:
+        missing_codes = {str(c) for c in (reconcile.get('missing_untraded') or [])}
+        for code, name in zip(cs_today.get('ts_code', []), cs_today['stock_name']):
+            code = str(code)
+            if (code in missing_codes and name is not None and str(name).strip()
+                    and not out['reconcile_missing_untraded_names'].get(code)):
+                out['reconcile_missing_untraded_names'][code] = str(name).strip()
+    if reconciled_ok and reader is not None:
+        unresolved = [
+            str(code) for code in (reconcile.get('missing_untraded') or [])
+            if not out['reconcile_missing_untraded_names'].get(str(code))
+        ]
+        if unresolved:
+            try:
+                name_rows = reader._query(
+                    "SELECT ts_code, stock_name FROM base_stock_info "
+                    "WHERE ts_code = ANY(%s)", (unresolved,))
+                for row in name_rows or []:
+                    code, name = str(row[0] or ''), str(row[1] or '').strip()
+                    if code and name:
+                        out['reconcile_missing_untraded_names'][code] = name
+            except Exception as exc:  # noqa: BLE001
+                logger.warning('旧版盘后对账清单缺口简称回查失败（仅保留代码）: %s', exc)
     if scope is None:
         out['reason'] = ('无采集目标清单（kline_day_scope 缺失）——覆盖仅按面板'
                          '自身可证计数，E 口径比例不可算')
@@ -270,7 +300,17 @@ def coverage_note(cov: Dict[str, Any]) -> str:
         bits.append(f'（缺行主因：{detail}）')
     if cov.get('reconciled_traded_zero_gap'):
         untr = cov.get('reconcile_missing_untraded')
-        untr_txt = f'，停牌/无成交 {untr} 只' if untr else ''
+        untr_txt = ''
+        if untr:
+            names = cov.get('reconcile_missing_untraded_names') or {}
+            codes = list(cov.get('_reconcile_missing_untraded_codes') or [])
+            # 名单很小才直接展开，避免首页质量行被异常长名单撑爆。
+            if len(codes) <= 6:
+                labels = [f'{code} {names.get(code)}' if names.get(code)
+                          else code for code in codes]
+                untr_txt = f'，停牌/无成交 {untr} 只（{"、".join(labels)}）'
+            else:
+                untr_txt = f'，停牌/无成交 {untr} 只'
         bits.append(f'；盘后包对账有成交缺口 0 只{untr_txt}')
     if cov.get('n_no_volume'):
         bits.append(f"；有行无成交 {cov['n_no_volume']} 只")

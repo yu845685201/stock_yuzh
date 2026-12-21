@@ -51,6 +51,15 @@ class DataReader:
     def __init__(self, config_manager, conn=None):
         self.config_manager = config_manager
         self._conn = conn
+        # 盘中可能已经写入少量当日 K 线。缺省锚定日只使用达到完整日门槛的
+        # 日期；显式 --as-of 仍保留排障能力，不受此门槛限制。
+        try:
+            self._min_complete_rows = int(
+                (config_manager.get('review_sync.kline_gate_min_rows', 3000)
+                 if config_manager is not None else 3000) or 3000
+            )
+        except (AttributeError, TypeError, ValueError):
+            self._min_complete_rows = 3000
 
     # ------------------------------------------------------------------ 连接
     @property
@@ -99,8 +108,40 @@ class DataReader:
         )
 
     # ------------------------------------------------------------ 锚定日
+    def latest_raw_trade_date(self) -> Optional[str]:
+        """返回表中物理最大交易日（可能是盘中零星或中断残留日）。"""
+        rows = self._query("SELECT MAX(trade_date) FROM his_kline_day")
+        return str(rows[0][0]) if rows and rows[0][0] else None
+
+    def latest_complete_trade_date(self, min_rows: Optional[int] = None):
+        """返回 ``(完整日, 物理最大日, 物理最大日行数)``。
+
+        完整日按 ``review_sync.kline_gate_min_rows`` 判定。测试夹具通常只有
+        少量行且没有任何完整日，此时回退到物理最大日，保持历史单测兼容。
+        """
+        threshold = int(min_rows if min_rows is not None else self._min_complete_rows)
+        raw_rows = self._query(
+            "SELECT trade_date, COUNT(*) FROM his_kline_day "
+            "GROUP BY trade_date ORDER BY trade_date DESC LIMIT 1"
+        )
+        if not raw_rows:
+            return None, None, 0
+        raw_date, raw_count = str(raw_rows[0][0]), int(raw_rows[0][1])
+        complete_rows = self._query(
+            "SELECT trade_date FROM his_kline_day "
+            "GROUP BY trade_date HAVING COUNT(*) >= %s "
+            "ORDER BY trade_date DESC LIMIT 1",
+            (threshold,),
+        )
+        complete_date = (str(complete_rows[0][0])
+                         if complete_rows and complete_rows[0][0] else raw_date)
+        # 小样本夹具没有达到门槛时，平滑回退到 raw max。
+        if not complete_rows:
+            complete_date = raw_date
+        return complete_date, raw_date, raw_count
+
     def resolve_as_of(self, as_of: Optional[str] = None) -> str:
-        """解析锚定日。默认取 his_kline_day 全表最大 trade_date。"""
+        """解析锚定日。缺省时取最近完整收盘日。"""
         if as_of:
             value = str(as_of).replace("-", "")
             if len(value) != 8 or not value.isdigit():
@@ -108,14 +149,18 @@ class DataReader:
             if not self._query("SELECT 1 FROM his_kline_day WHERE trade_date = %s LIMIT 1", (value,)):
                 raise ValueError(f"锚定日 {value} 在 his_kline_day 中无任何数据")
             return value
-        rows = self._query("SELECT MAX(trade_date) FROM his_kline_day")
-        if not rows or not rows[0][0]:
+        complete_date, raw_date, raw_count = self.latest_complete_trade_date()
+        if not complete_date:
             raise ValueError("his_kline_day 为空，无法确定锚定日")
-        return str(rows[0][0])
+        if raw_date and raw_date > complete_date:
+            logger.warning(
+                "his_kline_day 最新日期 %s 仅 %d 行(<%d)，自动锚定最近完整收盘日 %s",
+                raw_date, raw_count, self._min_complete_rows, complete_date,
+            )
+        return complete_date
 
     def latest_trade_date(self) -> Optional[str]:
-        rows = self._query("SELECT MAX(trade_date) FROM his_kline_day")
-        return str(rows[0][0]) if rows and rows[0][0] else None
+        return self.latest_complete_trade_date()[0]
 
     def last_trading_day(self, on_or_before: Optional[str] = None) -> Optional[str]:
         """``base_trade_calendar`` 中不晚于给定日期的最近交易日（用于新鲜度校验）。"""

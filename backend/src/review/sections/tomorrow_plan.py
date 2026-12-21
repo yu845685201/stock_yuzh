@@ -647,7 +647,7 @@ def _gate_note(adx_info: Dict[str, Any], market_weak: bool) -> str:
         c_ma20 = cmp_info.get('ma20')
         c_ma60 = cmp_info.get('ma60')
         if cmp_info.get('hl_envelope_only'):
-            c_adx_part = 'ADX 待补（无分钟线实体包络，仅对照均线）'
+            c_adx_part = 'ADX 不适用（日线开收盘范围，仅对照均线）'
         elif cmp_info.get('adx') is not None:
             c_adx_part = (f"闸门 {cmp_info.get('gate')}，ADX {cmp_info['adx']}"
                           f"{'↑' if cmp_info.get('adx_rising') else '↓'}")

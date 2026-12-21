@@ -326,6 +326,29 @@ class TestExecuteForcedCodes:
             def fetch_money_flow_codes(self, td, calib_note=None):
                 return set()
 
+            def fetch_seal_stats_codes(self, td):
+                return set()
+
+            def get_connection(self):
+                import contextlib
+
+                class _FakeConn:
+                    def commit(self):
+                        return None
+
+                    def rollback(self):
+                        return None
+
+                @contextlib.contextmanager
+                def _cm():
+                    yield _FakeConn()
+                return _cm()
+
+            def upsert_money_flows_and_seals_tx(self, conn, money, seal):
+                self.money_rows.extend(money)
+                self.seal_rows.extend(seal)
+                return len(money) + len(seal)
+
             def upsert_money_flows(self, rows):
                 self.money_rows.extend(rows)
                 return len(rows)

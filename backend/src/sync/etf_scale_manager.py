@@ -98,6 +98,10 @@ class EtfScaleManager:
         ec = review.get('etf_scale', {}) or {}
         self.backfill_days = int(ec.get('backfill_days', 250))
         self.type_filter = [str(x) for x in (ec.get('stock_type_filter') or [])]
+        # v1.2 §4.3：覆盖度基线（可配置；深市快照 781/沪市 941 量级，历史早期日期
+        # 绝对阈值由库内先查库判定豁免——不回补远古深市历史）
+        self.expected_min_szse_etfs = int(ec.get('expected_min_szse_etfs', 600))
+        self.expected_min_sse_etfs = int(ec.get('expected_min_sse_etfs', 700))
         self.sse = HttpCollectorBase(
             self.config, 'sse_etf', interval_seconds=1.0,
             referer='https://www.sse.com.cn/')
@@ -112,47 +116,126 @@ class EtfScaleManager:
         params['sqlId'] = _SSE_SQL_ID
         params['STAT_DATE'] = f'{stat_date[:4]}-{stat_date[4:6]}-{stat_date[6:]}'
         payload = self.sse.get_json(_SSE_URL, params=params)
+        # v1.2 §4.3-2：沪市分页闭合证据（pageHelp.total vs 实际唯一基金数）
+        total = 0
+        try:
+            total = int((payload.get('pageHelp') or {}).get('total') or 0)
+        except (TypeError, ValueError):
+            total = 0
         rows = parse_sse_rows(payload, stat_date)
         if self.type_filter:
             rows = [r for r in rows if r['etf_type'] in self.type_filter]
+        unique_funds = len({r['fund_code'] for r in rows})
+        self._last_sse_evidence = {
+            'date_verified': bool(rows),            # STAT_DATE 显式参数即日期证据
+            'pagination_closed': bool(rows) and (total <= 0 or unique_funds >= total),
+            'source_business_date': stat_date,
+            'recordcount': total, 'unique_funds': unique_funds,
+        }
         return rows
 
     # ---------- 深交所（当日快照，PAGENO 翻页） ----------
 
     def fetch_szse(self, stat_date: str) -> List[Dict[str, Any]]:
+        """深市快照抓取 + 严格验收证据（技术方案 v1.2 §4.3-1，闭合 F5）。
+
+        - 每一页均提取 metadata.subname 真实报表日；不再预设为请求日——
+          提取不到 → date_verified=False（行不落库，绝不冒充请求日）；
+        - 跨页日期不一致（翻页期间源端跨零点刷新）→ 立即中止本轮，防两日混装；
+        - 分页闭合证明：recordcount vs (唯一基金数 + 拒收行数)，中途空页不闭合。
+
+        返回行列表保持兼容；验收证据在 ``self._last_szse_evidence``。
+        """
         all_rows: List[Dict[str, Any]] = []
         page = 1
-        resolved_date = stat_date
-        while page <= 100:  # 防失控上限（749 只 / 每页 10 ≈ 75 页）
+        resolved_date: Optional[str] = None      # v1.2：不再预设 stat_date！
+        cross_page_mismatch = False
+        empty_page_midway = False
+        recordcount = 0
+        pagesize = 10
+        raw_seen = 0
+        while page <= 100:  # 防失控上限（781 只 / 每页 10 ≈ 79 页）
             payload = self.szse.get_json(
                 _SZSE_URL, params={'SHOWTYPE': 'JSON', 'CATALOGID': '1945',
                                    'TABKEY': 'tab1', 'PAGENO': page,
                                    f'random{page}': '0.1'})
             data = payload[0] if isinstance(payload, list) and payload else None
             if not data:
+                if page > 1:
+                    empty_page_midway = True     # 中途空页：断页，不闭合
                 break
-            # T-08：校验深交所快照副标题内真实报表日期，避免非交易日/未刷新时误存为请求日
-            if page == 1:
-                subname = str((data.get('metadata') or {}).get('subname') or '')
-                m_dt = re.search(r'(\d{4})-(\d{2})-(\d{2})', subname)
-                if m_dt:
-                    resolved_date = f'{m_dt.group(1)}{m_dt.group(2)}{m_dt.group(3)}'
-            rows = parse_szse_rows(data.get('data') or [], resolved_date)
+            meta = data.get('metadata') or {}
+            # v1.2：每一页都提取 subname 真实日期并校验跨页一致（原仅第 1 页）
+            m_dt = re.search(r'(\d{4})-(\d{2})-(\d{2})',
+                             str(meta.get('subname') or ''))
+            if m_dt:
+                page_date = f'{m_dt.group(1)}{m_dt.group(2)}{m_dt.group(3)}'
+                if resolved_date is None:
+                    resolved_date = page_date
+                elif page_date != resolved_date:
+                    cross_page_mismatch = True   # 翻页期间源端刷新，两日数据混装风险
+                    break
+            if recordcount == 0:
+                recordcount = int(meta.get('recordcount') or 0)
+                pagesize = int(meta.get('pagesize') or 10)
+            page_rows_raw = data.get('data') or []
+            raw_seen += len(page_rows_raw)
+            # 行 trade_date 只用源响应真实报表日；提取不到时留空（不落库）
+            rows = parse_szse_rows(page_rows_raw, resolved_date or '')
             all_rows.extend(rows)
-            total = int(data.get('metadata', {}).get('recordcount') or 0)
-            fetched = page * int(data.get('metadata', {}).get('pagesize') or 10)
-            if not rows or fetched >= total:
+            fetched = page * pagesize
+            if not page_rows_raw or (recordcount and fetched >= recordcount):
                 break
             page += 1
+        unique_funds = len({r['fund_code'] for r in all_rows})
+        invalid_rows = max(0, raw_seen - len(all_rows))
+        date_verified = resolved_date is not None
+        pagination_closed = bool(
+            recordcount > 0 and date_verified
+            and not empty_page_midway and not cross_page_mismatch
+            and unique_funds + invalid_rows >= recordcount)
+        self._last_szse_evidence = {
+            'resolved_date': resolved_date,
+            'date_verified': date_verified,
+            'pagination_closed': pagination_closed,
+            'cross_page_mismatch': cross_page_mismatch,
+            'empty_page_midway': empty_page_midway,
+            'recordcount': recordcount,
+            'unique_funds': unique_funds,
+            'invalid_rows': invalid_rows,
+            'pages': page,
+            'source_business_date': resolved_date,
+        }
         return all_rows
+
+    def _szse_db_complete(self, target: str) -> tuple:
+        """库内深市目标日是否已达完整阈值（v1.2 §4.3-3 历史先查库）。
+
+        Returns:
+            (是否完整, 库内唯一基金数)
+        """
+        try:
+            rows = self.db.execute_query(
+                "SELECT COUNT(DISTINCT fund_code) AS n FROM etf_scale_daily "
+                "WHERE exchange='szse' AND trade_date=%s", (target,))
+            n = int(rows[0]['n']) if rows and rows[0].get('n') is not None else 0
+        except Exception:
+            n = 0
+        return (n >= self.expected_min_szse_etfs, n)
 
     # ---------- 主流程 ----------
 
     def execute(self, start_date: Optional[str] = None,
                 end_date: Optional[str] = None,
-                write_report: bool = True) -> Dict[str, Any]:
-        """上交所按区间逐日（STAT_DATE 幂等）；深交所仅抓最新快照（当日/最近交易日）"""
+                write_report: bool = True,
+                exchanges: Optional[List[str]] = None) -> Dict[str, Any]:
+        """上交所按区间逐日（STAT_DATE 幂等）；深交所仅抓最新快照（当日/最近交易日）。
+
+        v1.2 §4.3-4 单所隔离：``exchanges=['sse']`` 仅请求沪市且仅输出沪市子项
+        证据（sub_counts 不含 szse 键——编排器/待办零触碰深市分区）。
+        """
         started = datetime.now()
+        wanted = [str(x).lower() for x in (exchanges or ['sse', 'szse'])]
         end = (datetime.strptime(end_date, '%Y%m%d').date() if end_date
                else datetime.now().date())
         if start_date:
@@ -174,33 +257,89 @@ class EtfScaleManager:
         try:
             # 上交所逐日回补/增量（限流方案 §1：明确被拒即停止后续请求——
             # 2026-11-19 实测曾逐日吞风控、以 1s 间隔继续打满剩余日期）
-            day = start
-            while day <= end:
-                ymd = day.strftime('%Y%m%d')
-                try:
-                    rows = self.fetch_sse(ymd)
-                    if rows:
-                        self.db.upsert_etf_scale(rows)
-                        stats['sse_days'] += 1
-                        stats['sse_rows'] += len(rows)
-                except ReviewBlockedError as e:
-                    mark_blocked(result, e, f'官网风控急停（sse {ymd} 起 {stats["sse_days"]} 日'
-                                            f'已入库，余下区间待补）: {e}')
-                    break
-                except Exception as e:
-                    stats['errors'].append(f'sse {ymd}: {e}')
-                day += timedelta(days=1)
-            if not result.get('blocked'):
+            if 'sse' in wanted:
+                day = start
+                while day <= end:
+                    ymd = day.strftime('%Y%m%d')
+                    try:
+                        rows = self.fetch_sse(ymd)
+                        ev = getattr(self, '_last_sse_evidence', {}) or {}
+                        # v1.2 §4.3-2：仅当分页闭合证据**显式 False**（total>0 且唯一数
+                        # 不足）才拦截——证据缺失时保守放行（保留既有入库语义）
+                        if rows and ev.get('pagination_closed') is not False:
+                            self.db.upsert_etf_scale(rows)
+                            stats['sse_days'] += 1
+                            stats['sse_rows'] += len(rows)
+                        elif rows:
+                            stats['errors'].append(
+                                f'sse {ymd}: 分页闭合未过（total={ev.get("recordcount")}, '
+                                f'unique={ev.get("unique_funds")}），{len(rows)} 行暂存不落库')
+                        stats['sse_status'] = '成功' if stats['sse_rows'] else '待补'
+                        stats['sse_date_verified'] = True
+                        stats['sse_pagination_closed'] = bool(ev.get('pagination_closed'))
+                        stats['sse_source_business_date'] = ymd
+                    except ReviewBlockedError as e:
+                        mark_blocked(result, e, f'官网风控急停（sse {ymd} 起 {stats["sse_days"]} 日'
+                                                f'已入库，余下区间待补）: {e}')
+                        stats['sse_status'] = '待补'
+                        stats['sse_source_business_date'] = ymd
+                        break
+                    except Exception as e:
+                        stats['errors'].append(f'sse {ymd}: {e}')
+                        stats['sse_status'] = '失败'
+                        stats['sse_source_business_date'] = ymd
+                    day += timedelta(days=1)
+            if 'szse' in wanted and not result.get('blocked'):
                 # 深交所最新快照（仅当日；历史靠日常增量积累）
+                # v1.2 §4.3-3：历史补采先查库——库内目标日已完整则不发外网请求，
+                # 绝不因实时接口返回今日快照而把库内完整历史误判为不可恢复
+                szse_target = end.strftime('%Y%m%d')
                 try:
-                    szse_rows = self.fetch_szse(end.strftime('%Y%m%d'))
-                    if szse_rows:
-                        self.db.upsert_etf_scale(szse_rows)
-                    stats['szse_rows'] = len(szse_rows)
+                    db_complete, db_n = self._szse_db_complete(szse_target)
+                    if db_complete:
+                        stats['szse_rows'] = db_n
+                        stats['szse_status'] = '成功'
+                        stats['szse_date_verified'] = True
+                        stats['szse_pagination_closed'] = True
+                        stats['szse_source_business_date'] = szse_target
+                        stats['szse_note'] = f'库内历史日已完整（{db_n} 只），跳过外网快照'
+                    else:
+                        szse_rows = self.fetch_szse(szse_target)
+                        ev = getattr(self, '_last_szse_evidence', {}) or {}
+                        resolved = ev.get('resolved_date')
+                        stats['szse_date_verified'] = bool(ev.get('date_verified'))
+                        stats['szse_pagination_closed'] = bool(ev.get('pagination_closed'))
+                        stats['szse_source_business_date'] = resolved or ''
+                        if ev.get('date_verified') and ev.get('pagination_closed') \
+                                and szse_rows:
+                            if resolved and resolved > szse_target:
+                                # 实时快照比目标历史日新且库内不完整 → 历史缺口不可恢复
+                                stats['szse_status'] = '待补'
+                                result['szse_unrecoverable'] = True
+                                stats['errors'].append(
+                                    f'szse {szse_target}: 库内不完整（{db_n} 只）且实时快照'
+                                    f'已是 {resolved}（源仅保留当日）——历史缺口不可恢复，'
+                                    f'保持待补不落今日快照')
+                            else:
+                                self.db.upsert_etf_scale(szse_rows)
+                                stats['szse_rows'] = len(szse_rows)
+                                stats['szse_status'] = '成功'
+                        else:
+                            stats['szse_status'] = '待补'
+                            stats['errors'].append(
+                                f'szse {szse_target}: 快照验收未过'
+                                f'（date_verified={ev.get("date_verified")}, '
+                                f'pagination_closed={ev.get("pagination_closed")}, '
+                                f'recordcount={ev.get("recordcount")}, '
+                                f'unique={ev.get("unique_funds")}, '
+                                f'invalid={ev.get("invalid_rows")}）——'
+                                f'{len(szse_rows)} 行暂存不落库')
                 except ReviewBlockedError as e:
                     mark_blocked(result, e, f'官网风控急停（szse 快照，已入库数据保留）: {e}')
+                    stats['szse_status'] = '待补'
                 except Exception as e:
                     stats['errors'].append(f'szse: {e}')
+                    stats['szse_status'] = '失败'
             # F2 + T-04：分交易所查最新日期，消除沪市掩盖深市断连的假绿灯
             sse_max = szse_max = None
             try:
@@ -237,7 +376,10 @@ class EtfScaleManager:
                     f"深交所快照 {stats['szse_rows']} 行（最新 {stats.get('szse_max_date') or '—'}）",
                     '- 口径：份额单位万份；上交所 STAT_DATE 幂等可回补；深交所仅当日'
                     '快照（历史靠每日增量积累）；份额日变化=申赎方向代理',
+                    f"- 验收范围：{'/'.join(wanted)}（v1.2 单所隔离：未指定交易所零请求零触碰）",
                 ]
+                if stats.get('szse_note'):
+                    lines.append(f"- 深市：{stats['szse_note']}")
                 lines.extend(f"- 错误：{e}" for e in stats['errors'][:5])
                 report_status = (
                     '成功' if result['success']

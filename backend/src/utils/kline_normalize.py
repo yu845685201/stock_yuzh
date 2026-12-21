@@ -1,9 +1,4 @@
-"""
-K线 normalize 工具族单一来源（R-07d 下沉：sync_manager 与 kline_1min/domain 双份实现收敛于此）
-
-函数体逐字取自 sync_manager.py 现行版本（日K主链路口径）；与 kline_1min/domain.py 的漂移点
-以本模块（sync_manager 版）为准，漂移明细见 R-07d 提交说明。
-"""
+"""日 K 线数据标准化工具。"""
 
 from bisect import bisect_right
 from datetime import datetime, date

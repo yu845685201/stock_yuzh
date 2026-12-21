@@ -57,8 +57,10 @@ class FakeOrchDB:
         self.prev_rows = prev_rows
 
     def execute_query(self, sql, params=None):
+        if 'HAVING COUNT(*)' in sql:
+            return [{'trade_date': '20260928', 'n': self.prev_rows}]
         if 'MAX(trade_date)' in sql:
-            return [{'n': self.prev_rows}]
+            return [{'trade_date': '20260928', 'n': self.prev_rows}]
         return [{'n': self.kline_rows}]
 
 

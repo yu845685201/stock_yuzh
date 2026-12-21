@@ -4,8 +4,8 @@
 方案依据：doc/上证指数剥离科创板优化与技术方案-V1.0-20261201.md
 
 核心职责：
-- 基于本地 ``base_stock_info`` / ``his_kline_day`` / ``base_fundamentals_info``（可选
-  ``his_kline_5min`` 精确截面合成高低价），按沪市主板（600/601/603/605，含已退市历史股）
+- 基于本地 ``base_stock_info`` / ``his_kline_day`` / ``base_fundamentals_info``，
+  按沪市主板（600/601/603/605，含已退市历史股）
   流通市值加权正向合成「上证剔科创」指数（默认 ``sh.990001`` / ``990001``），幂等写入
   ``trade_index_info``（与 ``sh.000001`` 同表）；
 - 同构于 ``sh.000001`` 价格指数口径：
@@ -178,7 +178,6 @@ def compute_sse_ex_star_series(
     fundamentals_map: Optional[
         Dict[str, Tuple[List[str], List[Optional[float]], List[Optional[float]]]]
     ] = None,
-    min5_df: Optional[pd.DataFrame] = None,
     spec: Optional[Dict[str, Any]] = None,
     seed_trade_days: Optional[Sequence[str]] = None,
     return_attributions: bool = False,
@@ -193,8 +192,6 @@ def compute_sse_ex_star_series(
             ``ts_code, trade_date, open, close, preclose, raw_close, change_rate,
             volume, amount, is_st, trade_status, float_share, total_share``）。
         fundamentals_map: 可选，日 K 缺股本时的 as-of 查表。
-        min5_df: 可选，沪主板 5 分钟 K 线（``ts_code, trade_date, trade_time, close``），
-            有覆盖（市值覆盖率 >= 0.8）时截面合成真实日内 ``high / low``。
         spec: 指数规格字典（默认 ``DEFAULT_SSE_EX_STAR_SPEC``）。
         seed_trade_days: 位于 ``trade_days[0]`` 之前的预热交易日升序列表（用于建立
             ``last_state`` 昨日基准市值与停牌延续状态，不产出输出行）。
@@ -263,17 +260,6 @@ def compute_sse_ex_star_series(
                 g['total_share'].tolist(),
             ))
 
-    # 预处理 5 分钟 K 线按交易日索引
-    min5_by_day: Dict[str, pd.DataFrame] = {}
-    if min5_df is not None and not min5_df.empty:
-        m5 = min5_df.copy()
-        m5['trade_date'] = m5['trade_date'].astype(str)
-        m5['ts_code'] = m5['ts_code'].astype(str)
-        m5['close'] = pd.to_numeric(m5['close'], errors='coerce')
-        m5 = m5[m5['ts_code'].str.startswith(_SH_MAIN_PREFIXES) & m5['close'].notna()]
-        for td, g in m5.groupby('trade_date', sort=False):
-            min5_by_day[str(td)] = g
-
     # 跨日状态：ts_code -> {day_idx, raw_close, float_share, total_share, float_mv, is_st}
     last_state: Dict[str, Dict[str, Any]] = {}
     # 新股累计流通市值均值（用于 fast_entry_top_n 快速入指判定，无前视）
@@ -318,7 +304,6 @@ def compute_sse_ex_star_series(
             eligible_weights: Dict[str, float] = {}
             eligible_open_ret: Dict[str, float] = {}
             eligible_close_ret: Dict[str, float] = {}
-            eligible_preclose_for_m5: Dict[str, float] = {}
 
             total_mv = 0.0
             total_vol = 0.0
@@ -404,7 +389,6 @@ def compute_sse_ex_star_series(
                             ro = float(op) / float(pre_c) - 1.0
                             if abs(ro) <= 0.50:
                                 r_open = ro
-                            eligible_preclose_for_m5[ts_code] = float(pre_c)
 
                         traded_cnt += 1
                         total_vol += float(vol)
@@ -438,19 +422,10 @@ def compute_sse_ex_star_series(
                 close_exact = preclose_exact * (1.0 + r_close_idx)
                 open_exact = preclose_exact * (1.0 + r_open_idx)
 
-                # 高低价双模合成：有 5min 截面覆盖 >=80% 市值时精确合成，否则实体包络
+                # 日线无法还原同步的盘中极值，最高/最低以合成开收盘包络近似。
                 high_exact = max(open_exact, close_exact)
                 low_exact = min(open_exact, close_exact)
                 hl_mode = 'oc_envelope'
-                m5_day = min5_by_day.get(td)
-                if m5_day is not None and not m5_day.empty and eligible_preclose_for_m5:
-                    m5_hl = _calc_intraday_hl_from_5min(
-                        m5_day, eligible_weights, eligible_preclose_for_m5,
-                        total_mv, preclose_exact, open_exact, close_exact,
-                    )
-                    if m5_hl is not None:
-                        high_exact, low_exact = m5_hl
-                        hl_mode = '5min_cross_section'
 
                 out_rows.append({
                     'ts_code': cfg['ts_code'],
@@ -547,45 +522,6 @@ def compute_sse_ex_star_series(
     return out_rows, attributions
 
 
-def _calc_intraday_hl_from_5min(
-    m5_day: pd.DataFrame,
-    eligible_weights: Dict[str, float],
-    eligible_preclose: Dict[str, float],
-    total_mv: float,
-    preclose_exact: float,
-    open_exact: float,
-    close_exact: float,
-    min_mv_coverage: float = 0.80,
-) -> Optional[Tuple[float, float]]:
-    """基于 5 分钟 K 线截面合成当日真实最高/最低点（覆盖率不足返回 None）。"""
-    sub = m5_day[m5_day['ts_code'].isin(eligible_preclose)].copy()
-    if sub.empty:
-        return None
-    sub['w'] = sub['ts_code'].map(eligible_weights)
-    sub['pre'] = sub['ts_code'].map(eligible_preclose)
-    sub = sub[(sub['w'] > 0) & (sub['pre'] > 0)]
-    if sub.empty:
-        return None
-    covered_mv = float(sub.groupby('ts_code')['w'].first().sum())
-    if covered_mv / total_mv < min_mv_coverage:
-        return None
-    sub['ret'] = sub['close'] / sub['pre'] - 1.0
-    # 防脏 5 分钟 bar 污染振幅
-    sub = sub[sub['ret'].abs() <= 0.50]
-    if sub.empty:
-        return None
-    sub['w_ret'] = sub['w'] * sub['ret']
-    # 每个分钟切片：未出现该切片的个股按 0（或前一 bar，用 pivot ffill 更精确）
-    piv = sub.pivot_table(index='trade_time', columns='ts_code', values='ret', aggfunc='last')
-    if piv.empty:
-        return None
-    piv = piv.sort_index().ffill().fillna(0.0)
-    w_vec = np.array([eligible_weights[c] for c in piv.columns], dtype=float)
-    idx_rets = piv.to_numpy(dtype=float).dot(w_vec) / total_mv
-    pts = preclose_exact * (1.0 + idx_rets)
-    hi = max(open_exact, close_exact, float(np.max(pts)))
-    lo = min(open_exact, close_exact, float(np.min(pts)))
-    return hi, lo
 
 
 class SseExStarIndexBuilder:
@@ -734,17 +670,12 @@ class SseExStarIndexBuilder:
                     stock_meta = self._load_sh_main_stock_meta()
                     kline_df = self._load_sh_main_kline(load_start, calc_days[-1])
                     fmap = self._load_sh_main_fundamentals(calc_days[-1])
-                    # 仅在区间较短（<= 20 个交易日，日常增量或小窗口重算）加载 5min 截面合成高低价
-                    min5_df = (self._load_sh_main_5min(calc_days[0], calc_days[-1])
-                               if len(calc_days) <= 20 else None)
-
                     calc_rows, _ = compute_sse_ex_star_series(
                         trade_days=calc_days,
                         prev_close_exact=prev_close,
                         stock_meta=stock_meta,
                         kline_df=kline_df,
                         fundamentals_map=fmap,
-                        min5_df=min5_df,
                         spec=self.spec,
                         seed_trade_days=seed_days,
                         return_attributions=False,
@@ -955,22 +886,6 @@ class SseExStarIndexBuilder:
             fmap[ts_code][2].append(ts)
         return fmap
 
-    def _load_sh_main_5min(self, start_ymd: str, end_ymd: str) -> Optional[pd.DataFrame]:
-        try:
-            rows = self.db.execute_query(
-                """
-                SELECT ts_code, trade_date, trade_time, close
-                FROM his_kline_5min
-                WHERE trade_date >= %s AND trade_date <= %s
-                  AND (ts_code LIKE 'sh.600%%' OR ts_code LIKE 'sh.601%%'
-                       OR ts_code LIKE 'sh.603%%' OR ts_code LIKE 'sh.605%%')
-                """,
-                (start_ymd, end_ymd),
-            )
-            return pd.DataFrame(rows) if rows else None
-        except Exception as e:
-            logger.debug('5分钟K线不可用（降级实体包络高低价）: %r', e)
-            return None
 
     def _write_report(self, result: Dict[str, Any]) -> Optional[str]:
         st = result['stats']

@@ -30,18 +30,6 @@ from ..utils.kline_normalize import (
     build_fundamentals_records_map,
     match_fundamentals,
 )
-from ..kline_1min.adapters import (
-    CsvAsyncWriter,
-    DatabaseKline1MinPartitionAdapter,
-    DatabaseKline1MinRepository,
-    FundamentalsPortAdapter,
-    ReportPortAdapter,
-    StockPortAdapter,
-    TdxSourceAdapter,
-    TradeCalendarPortAdapter
-)
-from ..kline_1min.usecase import Kline1MinSyncUseCase
-from .kline_rise_25pre import generate_kline_rise_25pre
 from .report_writer import write_markdown_report
 from .kline_day_pipeline import (
     KlineDaySharedState, KlineDayDeps, RawFallbackBudget, StockFetchPlan,
@@ -203,61 +191,6 @@ class SyncManager:
 
         return result
 
-    def sync_kline_1min(
-        self,
-        init_mode: bool = False,
-        start_date: Optional[str] = None,
-        end_date: Optional[str] = None,
-        ts_codes: Optional[List[str]] = None,
-        save_to_csv: bool = True,
-        save_to_db: bool = True
-    ) -> Dict[str, Any]:
-        """
-        同步1分钟K线数据 - 支持数据初始化/增量更新/指定日期范围
-        """
-        if not self.tdx_api_source:
-            return {
-                'success': False,
-                'records': 0,
-                'db_rows': 0,
-                'errors': ['Tdx API数据源未初始化'],
-                'report_path': None
-            }
-
-        raw_csv_workers = self.config_manager.get('sync.kline_1min_csv_max_workers', 2)
-        raw_csv_queue = self.config_manager.get('sync.kline_1min_csv_max_queue', 20000)
-        try:
-            csv_workers = max(1, int(raw_csv_workers or 2))
-        except (TypeError, ValueError):
-            self.logger.warning(f"kline_1min_csv_max_workers配置无效({raw_csv_workers})，已回退为2")
-            csv_workers = 2
-        try:
-            csv_queue = max(1000, int(raw_csv_queue or 20000))
-        except (TypeError, ValueError):
-            self.logger.warning(f"kline_1min_csv_max_queue配置无效({raw_csv_queue})，已回退为20000")
-            csv_queue = 20000
-
-        usecase = Kline1MinSyncUseCase(
-            source=TdxSourceAdapter(self.tdx_api_source),
-            repository=DatabaseKline1MinRepository(self.db_conn),
-            partition_port=DatabaseKline1MinPartitionAdapter(self.db_conn),
-            csv_writer=CsvAsyncWriter(self.csv_writer, max_workers=csv_workers, max_queue=csv_queue),
-            report=ReportPortAdapter(self),
-            fundamentals=FundamentalsPortAdapter(self),
-            trade_calendar=TradeCalendarPortAdapter(self),
-            stock_port=StockPortAdapter(self),
-            config=self.config_manager.load_config(),
-            logger=self.logger
-        )
-
-        return usecase.execute(
-            init_mode=init_mode,
-            start_date=start_date,
-            end_date=end_date,
-            ts_codes=ts_codes,
-            save_to_csv=save_to_csv,
-            save_to_db=save_to_db
-        )
 
     def sync_kline_day(
         self,
@@ -437,6 +370,46 @@ class SyncManager:
                 except Exception as e:
                     self.logger.warning(f"raw 兜底台账表初始化失败，本次运行停用兜底: {e}")
 
+            # v1.2 §4.6.3：官方盘后包当日成交核验回调（qfq 空态三级判定证据 2）——
+            # 只读本地缓存优先（盘后包每日 1 请求 + zip 缓存复用），包未发布/异常返回 None（待核）
+            def _official_traded_checker(ymd: str, ts_code: str) -> Optional[bool]:
+                try:
+                    from ..data_sources.tdx_official_source import TdxOfficialSource
+                    from .bj_kline_manager import (
+                        _AUDIT_STOCK_PREFIXES, _BJ_NON_STOCK_PREFIXES,
+                    )
+                    from .review_common import validate_bj_stock_code
+                    src = getattr(self, '_official_pack_source', None)
+                    if src is None:
+                        src = TdxOfficialSource(self.config_manager.load_config())
+                        self._official_pack_source = src
+                    package = src.fetch_daily_package(ymd)
+                    code6 = ts_code.split('.')[-1]
+                    for item in package or []:
+                        if str(item.get('code') or '').strip() != code6:
+                            continue
+                        market = item.get('market')
+                        if market in _AUDIT_STOCK_PREFIXES:
+                            if not code6.startswith(_AUDIT_STOCK_PREFIXES[market]):
+                                continue
+                        elif market == 'bj':
+                            if code6[:3] in _BJ_NON_STOCK_PREFIXES:
+                                continue
+                            try:
+                                validate_bj_stock_code(code6)
+                            except ValueError:
+                                continue
+                        else:
+                            continue
+                        return (int(item.get('volume') or 0) > 0
+                                and float(item.get('amount') or 0.0) > 0)
+                    return False    # 包已核验：该股不在当日成交集合内
+                except ValueError:
+                    return None     # 盘后包未发布（非交易日/当日尚未出包）→ 待核
+                except Exception as e:
+                    self.logger.debug(f'盘后包成交核验异常（待核）: {ymd} {ts_code}: {e}')
+                    return None
+
             deps = KlineDayDeps(
                 tdx_api_source=self.tdx_api_source,
                 csv_writer=self.csv_writer,
@@ -463,6 +436,7 @@ class SyncManager:
                     is_explicit_range and not fetch_full
                     and self.config_manager.get('sync.kline_day_explicit_auto_rebase', True)
                 ),
+                official_traded_checker=_official_traded_checker,
             )
 
             max_workers = self.config_manager.get('sync.kline_max_workers', 1)
@@ -983,6 +957,57 @@ class SyncManager:
             f"（{'/'.join(f'{k}:{len(v)}' for k, v in codes_by_market.items())}{extra}，{path.name}）")
         return str(path)
 
+    def _archive_run_evidence(self, fname_date: str, payload: Dict[str, Any],
+                              run_job_id: Optional[str] = None,
+                              kind: str = 'kline_day_gap') -> Dict[str, Any]:
+        """排他不可变运行证据归档（技术方案 v1.2 §4.7.1，闭合 F10）。
+
+        - 路径：``tmp/runs/{fname_date}/{kind}_{fname_date}_{run_job_id}_att{NN}.json``
+          （run_job_id 缺省现场生成完整 UUIDv4——独立 CLI 调用各自唯一，
+          同秒双进程零碰撞；attempt 按同 job 已有归档数递增）
+        - ``open('x')`` 排他创建：同名已存在则递增 attempt，物理杜绝覆写
+          （修复 21:31 专项补采覆写 21:24 主采集缺口证据的缺陷）
+        - SHA-256 针对纯数据正文计算，独立旁路文件 ``{path}.sha256`` 保存
+          （避免 JSON 自引用悖论）
+
+        Returns:
+            {'path', 'sha256', 'attempt', 'run_job_id'}
+        """
+        import hashlib
+        import json as _json
+        import uuid as _uuid
+        from .review_common import tmp_dir
+
+        run_job_id = run_job_id or str(_uuid.uuid4())
+        runs_dir = tmp_dir() / 'runs' / fname_date
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        attempt = 1
+        existing = sorted(runs_dir.glob(f'{kind}_{fname_date}_{run_job_id}_att*.json'))
+        if existing:
+            try:
+                attempt = max(
+                    int(p.name.rsplit('_att', 1)[1].split('.')[0])
+                    for p in existing) + 1
+            except (ValueError, IndexError):
+                attempt = len(existing) + 1
+        body = _json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+        while True:
+            path = runs_dir / f'{kind}_{fname_date}_{run_job_id}_att{attempt:02d}.json'
+            try:
+                fd = open(path, 'x', encoding='utf-8')
+                break
+            except FileExistsError:
+                attempt += 1
+        try:
+            fd.write(body)
+        finally:
+            fd.close()
+        sha = hashlib.sha256(body.encode('utf-8')).hexdigest()
+        (path.parent / (path.name + '.sha256')).write_text(
+            f'{sha}  {path.name}\n', encoding='utf-8')
+        return {'path': str(path), 'sha256': sha, 'attempt': attempt,
+                'run_job_id': run_job_id}
+
     def _build_kline_day_gap_ledger(self, run_mode_name: str,
                                     trade_dates: Optional[List[str]],
                                     scope_codes: List[str],
@@ -997,6 +1022,8 @@ class SyncManager:
         - not_submitted：熔断后未提交的批次
         - missing_on_target：目标日库内缺行（在市 scope - 已写行），仅增量/显式区间模式；
           init 模式无单一目标日，跳过该分项
+        - v1.2 §4.7.1：主证据走排他不可变归档（runs/{date}/..._att{NN}.json + .sha256），
+          另存按日聚合文件 tmp/kline_day_gap_{date}.json 供 coverage 消费兼容
         """
         from .review_common import save_manifest, tmp_dir
 
@@ -1033,14 +1060,33 @@ class SyncManager:
             'exempted_note': '退市/未上市/北交旧码已单列 exempt_inactive；停牌有成交核验由盘后包对账清单承接',
             'generated_at': datetime.now().isoformat(timespec='seconds'),
         }
-        path = tmp_dir() / f'kline_day_gap_{fname_date}.json'
-        save_manifest(path, payload)
+        # v1.2 F10：排他不可变归档（主证据）——独立 run_job_id + attempt 序号
+        archive: Dict[str, Any] = {}
+        try:
+            archive = self._archive_run_evidence(fname_date, payload,
+                                                 kind='kline_day_gap')
+        except Exception as e:
+            self.logger.warning(f'缺口证据排他归档失败（聚合文件仍落盘）: {e}')
+        # 兼容聚合文件（coverage.py 等消费方按 tmp/kline_day_gap_{date}.json 读取）
+        agg_path = tmp_dir() / f'kline_day_gap_{fname_date}.json'
+        save_manifest(agg_path, payload)
+        if archive:
+            self.logger.info(
+                f"缺口证据排他归档: {archive['path']} "
+                f"(attempt {archive['attempt']}, sha256 {archive['sha256'][:16]}…)")
+        path = (archive.get('path') or str(agg_path))
         self.logger.info(
             f"缺口清单已落盘: 失败 {len(failed_codes)} / 非在市豁免 {len(exempt_set)} / "
             f"取消 {len(payload['cancelled'])} / 未提交 {len(payload['not_submitted'])} / "
-            f"目标日缺行 {len(missing_on_target)}（{path.name}）")
-        return {**{k: v for k, v in payload.items() if k != 'failed_details'},
-                'gap_path': str(path)}
+            f"目标日缺行 {len(missing_on_target)}（{path}）")
+        out = {**{k: v for k, v in payload.items() if k != 'failed_details'},
+               'gap_path': path}
+        if archive:
+            out['archive_path'] = archive['path']
+            out['archive_sha256'] = archive['sha256']
+            out['attempt'] = archive['attempt']
+            out['run_job_id'] = archive['run_job_id']
+        return out
 
     def _preflight_kline_day(self, stocks: List[Dict[str, Any]],
                              trade_dates: Optional[List[str]]) -> Dict[str, Any]:
@@ -1463,87 +1509,6 @@ class SyncManager:
                             }
         return False, {}
 
-    def sync_anal_kline_rise_25pre(
-        self,
-        init_mode: bool = False,
-        ts_codes: Optional[List[str]] = None
-    ) -> Dict[str, Any]:
-        """
-        生成立体K线数据（基于1分钟K线）
-        """
-        result = {
-            'success': False,
-            'records': 0,
-            'db_rows': 0,
-            'errors': [],
-            'report_path': None
-        }
-
-        query_time = 0.0
-        gen_time = 0.0
-        db_time = 0.0
-
-        start_ts = time.time()
-        try:
-            self.db_conn.ensure_anal_kline_rise_25pre_constraints()
-            stocks = self.db_conn.fetch_stock_basic(ts_codes)
-            if not stocks:
-                result['success'] = True
-                return result
-
-            total_stocks = len(stocks)
-            for idx, stock in enumerate(stocks, start=1):
-                ts_code = stock.get('ts_code')
-                stock_code = stock.get('stock_code') or ''
-                stock_name = stock.get('stock_name') or ''
-                if not ts_code:
-                    continue
-
-                query_start = time.time()
-                if init_mode:
-                    kline_rows = self.db_conn.fetch_his_kline_1min_by_ts_code(ts_code)
-                else:
-                    last_end = self.db_conn.fetch_last_anal_kline_rise_25pre_end_time(ts_code)
-                    if last_end:
-                        kline_rows = self.db_conn.fetch_his_kline_1min_after(ts_code, last_end)
-                    else:
-                        kline_rows = self.db_conn.fetch_his_kline_1min_by_ts_code(ts_code)
-                query_time += time.time() - query_start
-
-                if not kline_rows:
-                    continue
-
-                gen_start = time.time()
-                anal_rows = self._generate_kline_rise_25pre(kline_rows)
-                gen_elapsed = time.time() - gen_start
-                gen_time += gen_elapsed
-
-                self._log_progress('立体 k 线', idx, total_stocks, stock_code, stock_name, gen_elapsed)
-
-                if not anal_rows:
-                    continue
-
-                db_start = time.time()
-                result['db_rows'] += self.db_conn.upsert_anal_kline_rise_25pre(anal_rows)
-                db_time += time.time() - db_start
-
-                result['records'] += len(anal_rows)
-
-            result['success'] = True
-        except Exception as e:
-            result['errors'].append(str(e))
-            print(f"生成立体K线失败: {e}")
-
-        end_ts = time.time()
-        timing = {
-            'query_time': round(query_time, 2),
-            'gen_time': round(gen_time, 2),
-            'db_time': round(db_time, 2),
-            'total_time': round(end_ts - start_ts, 2)
-        }
-
-        result['report_path'] = self._write_anal_kline_report(result, timing)
-        return result
 
 
     def _get_trade_dates(self, start_date: str, end_date: str) -> List[str]:
@@ -1950,28 +1915,24 @@ class SyncManager:
                 filtered.append(item)
         return filtered
 
-    def _generate_kline_rise_25pre(self, kline_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """立体K线算法已下沉至 kline_rise_25pre.generate_kline_rise_25pre（R-07a），保留委托以缩小影响面"""
-        return generate_kline_rise_25pre(kline_rows)
 
-    def _write_anal_kline_report(self, result: Dict[str, Any], timing: Dict[str, Any]) -> Optional[str]:
-        lines = [
-            "# 立体K线数据生成报告",
-            "",
-            "## 同步概览",
-            f"- 成功: {'是' if result.get('success') else '否'}",
-            f"- 记录数: {result.get('records', 0)}",
-            f"- 写库行数: {result.get('db_rows', 0)}",
-            "",
-            "## 性能信息",
-            f"- K线数据查询耗时: {timing.get('query_time', 0)} 秒",
-            f"- 立体K线生成耗时: {timing.get('gen_time', 0)} 秒",
-            f"- 写库耗时: {timing.get('db_time', 0)} 秒",
-            f"- 总耗时: {timing.get('total_time', 0)} 秒",
-            ""
-        ]
-        return write_markdown_report(lines, 'anal_kline_rise_25pre_report', log_label='立体K线报告')
 
+
+    def _normalize_calendar_date(self, date_str: str) -> Optional[str]:
+        if not date_str:
+            return None
+        date_str = str(date_str).strip()
+        if '-' in date_str and len(date_str) == 10:
+            return date_str
+        if len(date_str) == 8 and date_str.isdigit():
+            return f"{date_str[0:4]}-{date_str[4:6]}-{date_str[6:8]}"
+        try:
+            dt = datetime.strptime(date_str, '%Y-%m-%d')
+            return dt.strftime('%Y-%m-%d')
+        except Exception:
+            return None
+
+    # R-07d：normalize 工具族已下沉至 utils/kline_normalize.py，以下为同名薄委托
     def _log_progress(
         self,
         stage: str,
@@ -1992,21 +1953,7 @@ class SyncManager:
         )
         self.logger.info(message)
 
-    def _normalize_calendar_date(self, date_str: str) -> Optional[str]:
-        if not date_str:
-            return None
-        date_str = str(date_str).strip()
-        if '-' in date_str and len(date_str) == 10:
-            return date_str
-        if len(date_str) == 8 and date_str.isdigit():
-            return f"{date_str[0:4]}-{date_str[4:6]}-{date_str[6:8]}"
-        try:
-            dt = datetime.strptime(date_str, '%Y-%m-%d')
-            return dt.strftime('%Y-%m-%d')
-        except Exception:
-            return None
 
-    # R-07d：normalize 工具族已下沉至 utils/kline_normalize.py，以下为同名薄委托
     def _normalize_date_str(self, value: Any) -> Optional[str]:
         return normalize_date_str(value)
 
@@ -2031,80 +1978,6 @@ class SyncManager:
     def _get_kline_limit_rate(self, stock_code: Optional[str], stock_name: Optional[str]) -> float:
         return get_kline_limit_rate(stock_code, stock_name)
 
-    def _write_kline_1min_report(
-        self,
-        result: Dict[str, Any],
-        anomalies: List[Dict[str, Any]],
-        timing: Dict[str, Any]
-    ) -> Optional[str]:
-        lines = [
-            "# 1分钟K线数据同步报告",
-            "",
-            "## 同步概览",
-            f"- 成功: {'是' if result.get('success') else '否'}",
-            f"- 记录数: {result.get('records', 0)}",
-            f"- 写库行数: {result.get('db_rows', 0)}",
-            "",
-            "## 性能信息",
-            f"- tdx-api累计耗时: {timing.get('api_time', 0)} 秒",
-            f"- CSV累计耗时: {timing.get('csv_time', 0)} 秒",
-            f"- 写库累计耗时: {timing.get('db_time', 0)} 秒",
-            f"- tdx-api实际耗时(墙钟): {timing.get('api_wall', 0)} 秒",
-            f"- CSV实际耗时(墙钟): {timing.get('csv_wall', 0)} 秒",
-            f"- 写库实际耗时(墙钟): {timing.get('db_wall', 0)} 秒",
-            f"- 流水线墙钟耗时: {timing.get('pipeline_wall', 0)} 秒",
-            f"- 总耗时(墙钟): {timing.get('total_time', 0)} 秒",
-            f"- COPY耗时: {timing.get('copy_time', 0)} 秒",
-            f"- COPY写入行数: {timing.get('copy_rows', 0)}",
-            f"- COPY是否启用: {'是' if timing.get('copy_used') else '否'}",
-            f"- 分区清理模式: {timing.get('partition_cleanup_mode', '')}",
-            f"- 流水线是否启用: {'是' if timing.get('pipeline_enabled') else '否'}",
-            f"- 流水线采集线程数: {timing.get('pipeline_fetch_workers', 0)}",
-            f"- 流水线归一化线程数: {timing.get('pipeline_normalize_workers', 0)}",
-            f"- 流水线写入线程数: {timing.get('pipeline_write_workers', 0)}",
-            f"- db_time/records(秒/条): {timing.get('db_time_per_record', 0)}",
-            f"- db_wall/total_time: {timing.get('db_wall_ratio', 0)}",
-            f"- 并发线程数: {timing.get('parallel', 1)}",
-            f"- 股票批次大小: {timing.get('stock_batch_size', 1000)}",
-            f"- 入库并发写数: {timing.get('db_max_writers', 2)}",
-            f"- 异常样本上限: {timing.get('anomaly_limit', 0)}",
-            f"- 异常样本省略数: {timing.get('anomaly_omitted', 0)}",
-            ""
-        ]
-
-        failed_dates = result.get('failed_dates') or []
-        if failed_dates:
-            lines.extend([
-                "## 失败日期",
-                "",
-                "| trade_date |",
-                "| --- |"
-            ])
-            for item in failed_dates:
-                lines.append(f"| {item} |")
-        else:
-            lines.append("## 失败日期")
-            lines.append("")
-            lines.append("- 无失败日期")
-
-        if anomalies:
-            lines.extend([
-                "## 异常数据",
-                "",
-                "| ts_code | trade_date | trade_time | change_rate | limit_rate |",
-                "| --- | --- | --- | --- | --- |"
-            ])
-            for item in anomalies:
-                lines.append(
-                    f"| {item.get('ts_code')} | {item.get('trade_date')} | {item.get('trade_time')} | "
-                    f"{item.get('change_rate')} | {item.get('limit_rate')} |"
-                )
-        else:
-            lines.append("## 异常数据")
-            lines.append("")
-            lines.append("- 无异常数据")
-
-        return write_markdown_report(lines, 'kline_1min_sync_report', log_label='1分钟K线同步报告')
 
     def _write_kline_day_report(
         self,

@@ -231,7 +231,10 @@ class ReviewAggregator:
     #: v22：防失真与数据指纹缓存（2026-12-06 T-11~T-14）——ETF 同日共同基金交集防单边相减、
     #:      ADX/量价锚强校验 trade_date==as_of、A-H/外围/宏观/期权/估值防前视与陈旧降级、
     #:      VETO Fail-Closed 门禁与输入数据指纹键缓存
-    AGG_CACHE_VERSION = 'v23-20261208'
+    #: v24：港元汇率增加锚定日和观测时刻截断，历史回放不读取事后补采。
+    #: v25：coverage 新增 reconcile_missing_untraded_names（停牌无成交股回挂
+    #:      中文简称，T4 2026-12-18）；旧 v24 缓存缺该键，必须整体失效重建。
+    AGG_CACHE_VERSION = 'v25-20261218'
 
     def _compute_data_fingerprint(self, as_of: str) -> str:
         """T-14：基于关键输入表记录数与最新更新时间戳 + 对账报告 mtime 生成 10 位指纹。
@@ -427,7 +430,7 @@ class ReviewAggregator:
         # §4.3 E1：采集覆盖事实（scope 清单五层漏斗 + 缺行主因拆分）——
         # 首页、正文与 meta 共用同一对象
         from .coverage import coverage_facts
-        out['coverage'] = coverage_facts(as_of, cs_today)
+        out['coverage'] = coverage_facts(as_of, cs_today, reader=self.reader)
         from .sparkline_data import _sparkline_series
         from .market_state import build_market_state
         from .evidence_quality import evaluate_evidence_quality
@@ -1023,7 +1026,10 @@ class ReviewAggregator:
         if not rows:
             return None
         from ..data_sources.macro_source import INDICATOR_META
-        daily_codes = {'SHIBOR_ON', 'SHIBOR_1W', 'SHIBOR_1M'}
+        # v1.2 §4.5.1-3：全部 8 档 SHIBOR 日频统一 5 自然日阈值（与采集/巡检/门禁
+        # 对齐；原仅 3 档导致其余 5 档走月频 50 天宽松窗口漏检）
+        daily_codes = {'SHIBOR_ON', 'SHIBOR_1W', 'SHIBOR_2W', 'SHIBOR_1M',
+                       'SHIBOR_3M', 'SHIBOR_6M', 'SHIBOR_9M', 'SHIBOR_1Y'}
         ref_date = None
         if as_of:
             try:
@@ -1400,10 +1406,15 @@ class ReviewAggregator:
         if not pairs:
             return out
         try:
-            fx_rows = self.db._query(
-                "SELECT trade_date, close FROM overseas_market_daily "
-                "WHERE market_code = 'fx_shkdcny' AND trade_date <= %s "
-                "ORDER BY trade_date DESC LIMIT 1", (str(as_of),))
+            cutoff = getattr(getattr(self, 'reader', self.db), 'input_cutoff_at', None)
+            fx_sql = ("SELECT trade_date, close FROM overseas_market_daily "
+                      "WHERE market_code = 'fx_shkdcny' AND trade_date <= %s "
+                      "AND close IS NOT NULL ")
+            fx_params = [str(as_of)]
+            if cutoff is not None:
+                fx_sql += "AND observed_at IS NOT NULL AND observed_at <= %s "
+                fx_params.append(cutoff)
+            fx_rows = self.db._query(fx_sql + "ORDER BY trade_date DESC LIMIT 1", tuple(fx_params))
             if fx_rows and fx_rows[0][1] is not None:
                 out['fx_date'] = str(fx_rows[0][0])
                 out['fx'] = float(fx_rows[0][1])
@@ -3006,7 +3017,7 @@ class ReviewAggregator:
                 if same_day:
                     p_gate, s_gate = primary.get('gate'), peer.get('gate')
                     p_weak, s_weak = bool(primary.get('market_weak')), bool(peer.get('market_weak'))
-                    # 若对照锚为无分钟线的实体包络，重点比较 MA20/MA60 弱档；否则全比 gate + market_weak
+                    # 若对照锚仅含开收盘范围，重点比较 MA20/MA60 弱档；否则全比 gate + market_weak
                     if peer.get('hl_envelope_only'):
                         p_above20 = bool(primary.get('close') and primary.get('ma20') and primary['close'] >= primary['ma20'])
                         s_above20 = bool(peer.get('close') and peer.get('ma20') and peer['close'] >= peer['ma20'])
@@ -3075,7 +3086,7 @@ class ReviewAggregator:
         low_s = pd.to_numeric(df['low'], errors='coerce')
         close_s = pd.to_numeric(df['close'], errors='coerce')
 
-        # 检测衍生指数近 30 日是否仅为实体包络（无真实盘中 5min 振幅 → 不输出失真 ADX）
+        # 检测衍生指数近 30 日是否仅含开收盘范围（无真实盘中振幅 → 不输出失真 ADX）
         hl_envelope_only = False
         if ts_code.startswith('sh.99') and open_s.notna().tail(30).all():
             t30 = df.tail(30)

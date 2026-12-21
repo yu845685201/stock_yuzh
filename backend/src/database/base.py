@@ -137,6 +137,14 @@ class ConnectionMixin:
                 conn.commit()
                 return cursor.rowcount
 
+    def execute_batch_tx(self, conn: Any, query: str,
+                         params_list: List[tuple]) -> int:
+        """批量执行语句（事务内版本；调用方持有 conn 并负责 commit/rollback，
+        本方法绝不自行提交——finalize_source_run 单事务收尾的基础设施）"""
+        with conn.cursor() as cursor:
+            psycopg2.extras.execute_batch(cursor, query, params_list)
+            return cursor.rowcount
+
     def execute_values(self, query: str, params_list: List[tuple], page_size: int = 1000) -> int:
         """
         批量执行语句（使用execute_values，适合大批量插入）

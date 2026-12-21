@@ -498,6 +498,10 @@ class ReviewDaoMixin:
                 # T-08/T-09：overseas_market_daily 增 observed_at（区分抓取时间与真实报价日）
                 cursor.execute("ALTER TABLE overseas_market_daily "
                                "ADD COLUMN IF NOT EXISTS observed_at TIMESTAMPTZ")
+                cursor.execute("ALTER TABLE overseas_market_daily "
+                               "ADD COLUMN IF NOT EXISTS source VARCHAR(40)")
+                cursor.execute("ALTER TABLE overseas_market_daily "
+                               "ADD COLUMN IF NOT EXISTS price_kind VARCHAR(24)")
                 # T-14：review_prediction_daily 增 readiness_level/data_fingerprint 支持暂定稿升级终稿
                 cursor.execute("ALTER TABLE review_prediction_daily "
                                "ADD COLUMN IF NOT EXISTS readiness_level VARCHAR(24) DEFAULT 'READY'")
@@ -1493,43 +1497,6 @@ class ReviewDaoMixin:
             prepared.append(item)
         return self.execute_batch(sql, prepared)
 
-    def cleanup_backdated_announcement_versions(
-        self, backup_table: str = 'bak_financial_report_version_20261207',
-        rollout_cutoff: str = '2026-11-26 00:00:00+08',
-    ) -> Dict[str, Any]:
-        """V1.3 P0-Hotfix (E04.3)：清洗存量倒签的公告版本观测时间，避免被 LEAST 永久保留。
-
-        1. 幂等备份原表留存现场与原始错误值；
-        2. 将 source='announcement' 且命中倒签特征（first_observed_at == published_at
-           或早于版本表上线时刻 rollout_cutoff）的存量行标 availability_basis = 'legacy_unknown'，
-           使其自动退出严格 system_observed 回放，绝不倒签伪造历史观测时间。
-        """
-        with self.get_connection() as conn:
-            with conn.cursor() as cursor:
-                cursor.execute(f"""
-                    CREATE TABLE IF NOT EXISTS {backup_table} AS
-                    SELECT * FROM financial_report_version
-                """)
-                cursor.execute("""
-                    UPDATE financial_report_version
-                    SET availability_basis = 'legacy_unknown',
-                        field_provenance = COALESCE(field_provenance, '{}'::jsonb)
-                            || jsonb_build_object(
-                                'backdated_cleanup', true,
-                                'original_first_observed_at', first_observed_at,
-                                'cleanup_reason', 'E04.3_ann_date_backdated_as_first_observed'
-                            ),
-                        update_time = NOW()
-                    WHERE source = 'announcement'
-                      AND COALESCE(availability_basis, 'system_observed') <> 'legacy_unknown'
-                      AND (
-                          (published_at IS NOT NULL AND first_observed_at <= published_at + INTERVAL '1 second')
-                          OR first_observed_at < %s::timestamptz
-                      )
-                """, (rollout_cutoff,))
-                cleaned = int(cursor.rowcount or 0)
-            conn.commit()
-        return {'backup_table': backup_table, 'marked_legacy_unknown': cleaned}
 
     def fetch_financial_versions_asof(self, cutoff_at: str,
                                       codes: Optional[List[str]] = None,
@@ -1706,20 +1673,79 @@ class ReviewDaoMixin:
 
     # ---------- 宏观指标（第三阶段-1） ----------
 
-    def upsert_macro_indicators(self, rows: List[Dict[str, Any]]) -> int:
-        if not rows:
-            return 0
-        sql = """
+    _MACRO_UPSERT_SQL = """
         INSERT INTO macro_indicator_daily
-        (trade_date, indicator_code, value, unit, period, source)
+        (trade_date, indicator_code, value, unit, period, source,
+         stat_period, published_at, first_observed_at, last_revised_at,
+         availability_basis)
         VALUES (%(trade_date)s, %(indicator_code)s, %(value)s, %(unit)s,
-                %(period)s, %(source)s)
+                %(period)s, %(source)s, %(stat_period)s, %(published_at)s,
+                COALESCE(%(first_observed_at)s, clock_timestamp()), NULL,
+                %(availability_basis)s)
         ON CONFLICT (trade_date, indicator_code)
         DO UPDATE SET value = EXCLUDED.value, unit = EXCLUDED.unit,
                       period = EXCLUDED.period, source = EXCLUDED.source,
+                      stat_period = COALESCE(EXCLUDED.stat_period,
+                                             macro_indicator_daily.stat_period),
+                      published_at = COALESCE(EXCLUDED.published_at,
+                                              macro_indicator_daily.published_at),
+                      availability_basis = COALESCE(EXCLUDED.availability_basis,
+                                                    macro_indicator_daily.availability_basis),
+                      -- v1.2 §4.5.2（闭合 F6）：防修订覆盖串改 first_observed_at——
+                      -- 无论值是否变化，首次观测时间一律保持原值（新值绝不冒用旧观测）
+                      first_observed_at = macro_indicator_daily.first_observed_at,
+                      last_revised_at = CASE
+                          WHEN macro_indicator_daily.value
+                               IS DISTINCT FROM EXCLUDED.value
+                          THEN clock_timestamp() ELSE macro_indicator_daily.last_revised_at END,
                       update_time = NOW()
+    """
+
+    _MACRO_REVISION_SQL = """
+        INSERT INTO macro_indicator_revision
+        (indicator_code, trade_date, stat_period, old_value, new_value,
+         old_observed_at, revised_at, source)
+        SELECT %(indicator_code)s, %(trade_date)s, prev.stat_period,
+               prev.old_value, %(value)s::numeric(24,6), prev.old_observed_at, clock_timestamp(), %(source)s
+        FROM (SELECT value AS old_value,
+                     first_observed_at AS old_observed_at,
+                     stat_period
+              FROM macro_indicator_daily
+              WHERE trade_date = %(trade_date)s
+                AND indicator_code = %(indicator_code)s
+                AND value IS DISTINCT FROM %(value)s::numeric(24,6)
+              LIMIT 1) AS prev
+    """
+
+    def upsert_macro_indicators(self, rows: List[Dict[str, Any]]) -> int:
+        """宏观指标 upsert + 数值修订留痕（2026-12-08 优化 v1.2 §4.5.2，闭合 F6）。
+
+        - 同键同值：保持 first_observed_at 不变，不写修订历史；
+        - 同键值变（上游对历史某期统计修订）：主表 last_revised_at 更新为修订时间，
+          旧 (old_value, first_observed_at) 先写入 macro_indicator_revision；
+        - 各抓取分支显式标记精确源名（eastmoney_dc/nbs_hgyd/jin10_report/
+          jin10_cdn/chinamoney），不再混写 'eastmoney/jin10'。
         """
-        return self.execute_batch(sql, [self._strip(r) for r in rows])
+        if not rows:
+            return 0
+        with self.get_connection() as conn:
+            try:
+                with conn.cursor() as cursor:
+                    # 同步任务可能并发写入同一指标；锁覆盖首次插入和修订，
+                    # 避免旧值查询与主表更新之间被另一任务穿插。
+                    cursor.execute(
+                        "SELECT pg_advisory_xact_lock(hashtext('stock_yuzh'), "
+                        "hashtext('macro_indicator_daily'))"
+                    )
+                    for r in rows:
+                        params = self._strip(r)
+                        cursor.execute(self._MACRO_REVISION_SQL, params)
+                        cursor.execute(self._MACRO_UPSERT_SQL, params)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+        return len(rows)
 
     def fetch_macro_indicator_dates(self, start_date: str,
                                     end_date: str) -> Dict[str, List[str]]:
@@ -1964,13 +1990,14 @@ class ReviewDaoMixin:
             return 0
         sql = """
         INSERT INTO overseas_market_daily
-        (trade_date, market_code, market_name, close, change_pct, observed_at)
+        (trade_date, market_code, market_name, close, change_pct, observed_at, source, price_kind)
         VALUES (%(trade_date)s, %(market_code)s, %(market_name)s, %(close)s, %(change_pct)s,
-                COALESCE(%(observed_at)s, NOW()))
+                COALESCE(%(observed_at)s, NOW()), 'sina_snapshot', 'snapshot')
         ON CONFLICT (trade_date, market_code)
         DO UPDATE SET market_name = EXCLUDED.market_name, close = EXCLUDED.close,
                       change_pct = EXCLUDED.change_pct,
                       observed_at = COALESCE(EXCLUDED.observed_at, overseas_market_daily.observed_at),
+                      source = EXCLUDED.source, price_kind = EXCLUDED.price_kind,
                       update_time = NOW()
         """
         normed = [{**self._strip(r), 'observed_at': r.get('observed_at')} for r in rows]
@@ -2096,6 +2123,65 @@ class ReviewDaoMixin:
         rows = self.execute_query(
             "SELECT ts_code FROM limit_seal_stats_daily WHERE trade_date = %s", (trade_date,))
         return {r['ts_code'] for r in rows}
+
+    def upsert_money_flows_and_seals_tx(self, conn: Any,
+                                        money_rows: List[Dict[str, Any]],
+                                        seal_rows: List[Dict[str, Any]]) -> int:
+        """资金流与封板统计双表同事务批量 upsert（2026-12-08 优化 v1.2 §4.7.2，闭合 F9）。
+
+        原 upsert_money_flows 与 upsert_seal_stats 各自独立事务提交——两表之间
+        崩溃会导致重跑永久漏写封板（重跑跳过仅查 money_flow_daily）。本方法在
+        **同一数据库事务**内依次执行两表批量 upsert 后由调用方单次 commit；
+        中间任一步抛错整体回滚，重跑恢复时配合触板候选股双检自动补齐历史
+        半提交缺口。内部绝不自行 commit/rollback。
+        """
+        n = 0
+        if money_rows:
+            n += self.execute_batch_tx(conn, """
+        INSERT INTO money_flow_daily
+        (trade_date, ts_code, total_amt, big_buy_amt, big_sell_amt, big_net_amt,
+         big_net_pct, super_big_buy_amt, super_big_sell_amt, super_big_net_amt,
+         mid_buy_amt, mid_sell_amt, mid_net_amt,
+         small_buy_amt, small_sell_amt, small_net_amt,
+         stock_count, calib_note)
+        VALUES (%(trade_date)s, %(ts_code)s, %(total_amt)s, %(big_buy_amt)s, %(big_sell_amt)s,
+                %(big_net_amt)s, %(big_net_pct)s,
+                %(super_big_buy_amt)s, %(super_big_sell_amt)s, %(super_big_net_amt)s,
+                %(mid_buy_amt)s, %(mid_sell_amt)s, %(mid_net_amt)s,
+                %(small_buy_amt)s, %(small_sell_amt)s, %(small_net_amt)s,
+                %(stock_count)s, COALESCE(%(calib_note)s, '近似口径:分笔分桶'))
+        ON CONFLICT (trade_date, ts_code)
+        DO UPDATE SET total_amt = EXCLUDED.total_amt, big_buy_amt = EXCLUDED.big_buy_amt,
+                      big_sell_amt = EXCLUDED.big_sell_amt, big_net_amt = EXCLUDED.big_net_amt,
+                      big_net_pct = EXCLUDED.big_net_pct,
+                      super_big_buy_amt = EXCLUDED.super_big_buy_amt,
+                      super_big_sell_amt = EXCLUDED.super_big_sell_amt,
+                      super_big_net_amt = EXCLUDED.super_big_net_amt,
+                      mid_buy_amt = EXCLUDED.mid_buy_amt, mid_sell_amt = EXCLUDED.mid_sell_amt,
+                      mid_net_amt = EXCLUDED.mid_net_amt,
+                      small_buy_amt = EXCLUDED.small_buy_amt,
+                      small_sell_amt = EXCLUDED.small_sell_amt,
+                      small_net_amt = EXCLUDED.small_net_amt,
+                      stock_count = EXCLUDED.stock_count,
+                      calib_note = EXCLUDED.calib_note, update_time = NOW()
+        """, [self._strip(r) for r in money_rows])
+        if seal_rows:
+            n += self.execute_batch_tx(conn, """
+        INSERT INTO limit_seal_stats_daily
+        (trade_date, ts_code, limit_price, first_seal_time, last_seal_time,
+         open_count, sealed_ratio, source)
+        VALUES (%(trade_date)s, %(ts_code)s, %(limit_price)s, %(first_seal_time)s,
+                %(last_seal_time)s, %(open_count)s, %(sealed_ratio)s,
+                COALESCE(%(source)s, 'tdx_tick'))
+        ON CONFLICT (trade_date, ts_code)
+        DO UPDATE SET limit_price = EXCLUDED.limit_price,
+                      first_seal_time = EXCLUDED.first_seal_time,
+                      last_seal_time = EXCLUDED.last_seal_time,
+                      open_count = EXCLUDED.open_count,
+                      sealed_ratio = EXCLUDED.sealed_ratio,
+                      source = EXCLUDED.source, update_time = NOW()
+        """, [self._strip(r) for r in seal_rows])
+        return n
 
     def fetch_seal_map(self, trade_date: str) -> Dict[str, Dict[str, Any]]:
         """当日封板指标映射（报告层"首封/开板"列）"""
@@ -2232,6 +2318,164 @@ class ReviewDaoMixin:
         rows = self.execute_query(
             "SELECT news_id FROM news_telegraph ORDER BY publish_time DESC LIMIT 1")
         return rows[0]['news_id'] if rows else None
+
+    # ---------- 新闻断档独立留存（2026-12-08 优化方案 v1.2 §4.2，闭合 F3） ----------
+
+    _NEWS_GAP_TABLE_DDL = """
+        CREATE TABLE IF NOT EXISTS sync_news_gap (
+            gap_id                    BIGSERIAL PRIMARY KEY,
+            source_name               VARCHAR(50)  NOT NULL,
+            from_exclusive            BIGINT       NOT NULL,
+            to_exclusive              BIGINT       NOT NULL,
+            current_upper_exclusive   BIGINT       NOT NULL,
+            last_page_hint            INTEGER      NOT NULL DEFAULT 1,
+            status                    VARCHAR(20)  NOT NULL DEFAULT 'OPEN',
+            -- OPEN / RECOVERING / VERIFIED / UNRECOVERABLE
+            recovered_rows            INTEGER      NOT NULL DEFAULT 0,
+            no_progress_rounds        INTEGER      NOT NULL DEFAULT 0,
+            retention_floor_seen      BIGINT,
+            retention_confirm_count   INTEGER      NOT NULL DEFAULT 0,
+            detected_job_id           VARCHAR(64),
+            last_error                VARCHAR(500),
+            detected_at               TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+            updated_at                TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+            UNIQUE (source_name, from_exclusive, to_exclusive)
+        )
+    """
+
+    def ensure_news_gap_table(self) -> None:
+        """新闻断档表兜底建表（幂等；DDL 同步维护在 doc/migrations/20261209_*.sql）"""
+        with self.get_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(self._NEWS_GAP_TABLE_DDL)
+            conn.commit()
+
+    def upsert_news_telegraph_tx(self, conn: Any,
+                                 rows: List[Dict[str, Any]]) -> int:
+        """事务版快讯 upsert（断档回补与 gap 状态推进同事务，§4.2 闭合单事务要求）"""
+        if not rows:
+            return 0
+        sql = """
+        INSERT INTO news_telegraph
+        (news_id, publish_time, trade_date, title, content, subject, importance, source)
+        VALUES (%(news_id)s, %(publish_time)s, %(trade_date)s, %(title)s,
+                %(content)s, %(subject)s, %(importance)s, %(source)s)
+        ON CONFLICT (news_id)
+        DO UPDATE SET title = EXCLUDED.title, content = EXCLUDED.content,
+                      subject = EXCLUDED.subject, importance = EXCLUDED.importance,
+                      update_time = NOW()
+        """
+        return self.execute_batch_tx(conn, sql, [self._strip(r) for r in rows])
+
+    def register_news_gap_tx(self, conn: Any, source_name: str,
+                             from_exclusive: int, to_exclusive: int,
+                             job_id: Optional[str] = None) -> Optional[int]:
+        """登记/合并新闻断档区间（事务内；幂等——同区间唯一约束）。
+
+        相邻/重叠区间自动归并：新上界 >= 既有 OPEN 区间下界 - 1 时扩展该区间
+        （避免高频源在追赶期间产生大量细碎区间）。返回 gap_id 或 None（区间无效）。
+        """
+        if to_exclusive <= from_exclusive:
+            return None
+        with conn.cursor() as cursor:
+            # 重叠归并：既有 OPEN/RECOVERING 区间与新区间有接触（from-1 <= to）
+            cursor.execute("""
+                SELECT gap_id, from_exclusive, to_exclusive FROM sync_news_gap
+                WHERE source_name = %s AND status IN ('OPEN', 'RECOVERING')
+                  AND NOT (to_exclusive < %s OR from_exclusive > %s)
+                ORDER BY gap_id LIMIT 1
+            """, (source_name, from_exclusive - 1, to_exclusive + 1))
+            row = cursor.fetchone()
+            if row:
+                gap_id, f_old, t_old = row
+                cursor.execute("""
+                    UPDATE sync_news_gap
+                    SET from_exclusive = LEAST(from_exclusive, %s),
+                        to_exclusive = GREATEST(to_exclusive, %s),
+                        current_upper_exclusive = GREATEST(current_upper_exclusive, %s),
+                        status = 'OPEN', no_progress_rounds = 0,
+                        detected_job_id = COALESCE(%s, detected_job_id),
+                        updated_at = NOW()
+                    WHERE gap_id = %s
+                """, (from_exclusive, to_exclusive, to_exclusive, job_id, gap_id))
+                return int(gap_id)
+            cursor.execute("""
+                INSERT INTO sync_news_gap
+                (source_name, from_exclusive, to_exclusive, current_upper_exclusive,
+                 detected_job_id)
+                VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT (source_name, from_exclusive, to_exclusive) DO NOTHING
+                RETURNING gap_id
+            """, (source_name, from_exclusive, to_exclusive, to_exclusive, job_id))
+            new = cursor.fetchone()
+            return int(new[0]) if new else None
+
+    def list_news_gaps(self, source_name: str,
+                       statuses: tuple = ('OPEN', 'RECOVERING')) -> List[Dict[str, Any]]:
+        """按状态取断档区间（追赶调度与汇总展示）"""
+        rows = self.execute_query(
+            "SELECT gap_id, source_name, from_exclusive, to_exclusive, "
+            "current_upper_exclusive, last_page_hint, status, recovered_rows, "
+            "no_progress_rounds, retention_floor_seen, retention_confirm_count, "
+            "detected_at, updated_at FROM sync_news_gap "
+            "WHERE source_name = %s AND status IN %s "
+            "ORDER BY from_exclusive ASC",
+            (source_name, tuple(statuses)))
+        return [dict(r) for r in rows]
+
+    def news_gap_summary(self, source_name: str) -> Dict[str, Any]:
+        """断档汇总（报告端持久展示：OPEN/RECOVERING 待追赶 + UNRECOVERABLE 永久缺口）"""
+        rows = self.execute_query(
+            "SELECT status, COUNT(*) AS n, MIN(from_exclusive) AS min_from, "
+            "MAX(to_exclusive) AS max_to FROM sync_news_gap "
+            "WHERE source_name = %s GROUP BY status", (source_name,))
+        out: Dict[str, Any] = {}
+        for r in rows:
+            out[str(r['status'])] = {'count': int(r['n']),
+                                     'min_from': r['min_from'],
+                                     'max_to': r['max_to']}
+        return out
+
+    def update_news_gap_progress(self, gap_id: int, new_upper: int,
+                                 last_page_hint: int, recovered_rows_delta: int,
+                                 status: str = 'RECOVERING',
+                                 error: Optional[str] = None) -> None:
+        """推进断档追赶进度（短事务；PROGRESS/退避结算后调用）"""
+        with self.get_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("""
+                    UPDATE sync_news_gap
+                    SET current_upper_exclusive = GREATEST(current_upper_exclusive, %s),
+                        last_page_hint = %s,
+                        recovered_rows = recovered_rows + %s,
+                        status = %s,
+                        no_progress_rounds = CASE WHEN %s = 'RECOVERING' THEN 0
+                                                  ELSE no_progress_rounds + 1 END,
+                        last_error = %s,
+                        updated_at = NOW()
+                    WHERE gap_id = %s
+                """, (new_upper, last_page_hint, recovered_rows_delta, status,
+                      status, error, gap_id))
+            conn.commit()
+
+    def mark_news_gap(self, gap_id: int, status: str,
+                      error: Optional[str] = None,
+                      retention_floor_seen: Optional[int] = None,
+                      retention_confirm_count: Optional[int] = None) -> None:
+        """设置断档终态（VERIFIED/UNRECOVERABLE）或累计保留期确认计数"""
+        with self.get_connection() as conn:
+            with conn.cursor() as cursor:
+                cursor.execute("""
+                    UPDATE sync_news_gap
+                    SET status = %s,
+                        last_error = %s,
+                        retention_floor_seen = COALESCE(%s, retention_floor_seen),
+                        retention_confirm_count = COALESCE(%s, retention_confirm_count),
+                        updated_at = NOW()
+                    WHERE gap_id = %s
+                """, (status, error, retention_floor_seen,
+                      retention_confirm_count, gap_id))
+            conn.commit()
 
     # ---------- 日K快照（money_flow 子集 / valuation_calc 输入） ----------
 

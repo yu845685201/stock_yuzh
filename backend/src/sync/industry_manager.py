@@ -14,11 +14,11 @@ base_stock_info 的 industry/sector 字段全空、库内无任何行业数据�
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from ..data_sources.http_collector_base import ReviewBlockedError
-from ..data_sources.cnindex_industry_source import CnindexIndustrySource
+from ..data_sources.cnindex_industry_source import CnindexIndustrySource, CnindexNotPublishedError
 from ..data_sources.sw_source import SwSectorSource
 from .review_common import latest_closed_trade_date, mark_blocked
 from .sector_sync_base import ReviewSyncError, SectorNodeManagerBase
@@ -82,12 +82,16 @@ class IndustryManager(SectorNodeManagerBase):
 
     def _register_extra_snapshot_gap(self, e: Exception, today: str, dry_run: bool) -> None:
         """申万增强失败 → 登记子项缺口（限流方案 §3 P0：新浪成功而申万失败时，
-        保留新浪结果不变，补采只执行增强部分，不整源重跑）"""
+        保留新浪结果不变，补采只执行增强部分，不整源重跑）。
+        v1.2 §4.1.3：显式传入 partition_key（统一键构造，杜绝旧 4 段键串键）。"""
         if dry_run or not self.sw_enabled:
             return
         try:
+            from .collection_contracts import build_partition_key
             self.db.register_retry(
                 dataset='industry', source='industry', target_date=today, market='CN',
+                partition_key=build_partition_key(today, 'industry', 'CN',
+                                                  sub_dataset='sw_2021'),
                 action='SCOPE_RETRY', reason='SW_ENHANCE_GAP', sub_key='sw_2021',
                 missing_scope={'scope': 'sw_2021'}, domain=None,
                 last_error=f'{today} 申万增强失败: {str(e)[:200]}')
@@ -108,11 +112,9 @@ class IndustryManager(SectorNodeManagerBase):
         try:
             self.run_extra_snapshots(dry_run, run_date, stats)
             result['success'] = True
-            if not dry_run:
-                try:
-                    self.db.complete_scope_retry('industry', run_date, 'sw_2021')
-                except Exception as e:
-                    logger.debug(f'申万缺口结清检查失败（忽略）: {e}')
+            # v1.2 §4.1.2：移除就地 complete_scope_retry 私自销账——SCOPE_RETRY
+            # 结清统一收口至补采分发层的 finalize_source_run 单事务
+            # （先验租约再写库销账，防止未验收即销账）
         except ReviewBlockedError as e:
             mark_blocked(result, e, f'申万增强风控急停: {e}')
         except Exception as e:
@@ -188,16 +190,78 @@ class IndustryManager(SectorNodeManagerBase):
             result['success'] = True
         except ReviewBlockedError as e:
             mark_blocked(result, e, f'国证行业风控急停: {e}')
-        except ValueError as e:
-            # 目录未发布/结构变更——待补，不算已确认空
+        except CnindexNotPublishedError as e:
+            # v1.2 §4.4-3（闭合 F11）：基于存档成功日的受控 404 诊断——
+            # 禁止硬编码未核实日期；动态取库内最近成功日对比：
+            #   last_ok 返回 200 而目标日 404 → 源端目标日尚未发布（晚发退避续排）；
+            #   无存档成功日或两者均 404 → ENDPOINT_SUSPECTED 低频退避（不永久停补），
+            #   报告提示结合国证官方页面入口核查目录路径规则。
             result['errors'].append(f'{target} 国证行业待补: {e}')
             stats['missing'].append(str(e)[:160])
+            stats['cnindex_gap'] = True
+            diagnosis = self._diagnose_cnindex_404(target, e.status_code)
+            stats['cnindex_404_diagnosis'] = diagnosis
+            reason = 'NOT_PUBLISHED_YET' if diagnosis.get('verdict') == 'NOT_PUBLISHED' \
+                else 'ENDPOINT_SUSPECTED'
+            # 国证独立子项待办（partition_key 精确到 cnindex_level1）：
+            # 单补国证不触发新浪，不覆盖已有完整行业快照
+            try:
+                from .collection_contracts import build_partition_key
+                self.db.register_retry(
+                    dataset='industry', source='industry', target_date=target,
+                    market='CN',
+                    partition_key=build_partition_key(target, 'industry', 'CN',
+                                                      sub_dataset='cnindex_level1'),
+                    action='SCOPE_RETRY', reason=reason, sub_key='cnindex_level1',
+                    missing_scope={'scope': 'cnindex_level1', 'status_code': e.status_code,
+                                   'verdict': diagnosis.get('verdict')},
+                    domain=None,
+                    retry_at=(datetime.now() + timedelta(
+                        hours=12 if reason == 'ENDPOINT_SUSPECTED' else 2)),
+                    last_error=f'{target} 国证 404 诊断 {diagnosis.get("verdict")}: '
+                               f'{str(e)[:160]}')
+            except Exception as we:
+                logger.warning(f'国证缺口登记失败（报告仍记录）: {we}')
         except Exception as e:
             logger.exception(f'国证行业采集失败: {e}')
             result['errors'].append(str(e))
         finally:
             result['duration'] = (datetime.now() - started).total_seconds()
         return result
+
+    def _diagnose_cnindex_404(self, target: str, status_code: int) -> Dict[str, Any]:
+        """404 受控诊断：动态查库内最近成功日（industry_member_snapshot scheme=cnindex）
+        并实测对比，输出 verdict（NOT_PUBLISHED / ENDPOINT_SUSPECTED / UNKNOWN）。"""
+        diagnosis: Dict[str, Any] = {'status_code': status_code, 'last_ok_date': None,
+                                     'last_ok_status': None, 'verdict': 'UNKNOWN'}
+        try:
+            rows = self.db.execute_query(
+                "SELECT MAX(trade_date) AS last_ok FROM industry_member_snapshot "
+                "WHERE scheme='cnindex' AND level=1")
+            last_ok = (rows[0].get('last_ok') if rows else None)
+            if last_ok:
+                last_ok = str(last_ok).replace('-', '')[:8]
+            diagnosis['last_ok_date'] = last_ok
+            if status_code != 404 and status_code:
+                diagnosis['verdict'] = 'UNKNOWN'
+                return diagnosis
+            if not last_ok or last_ok == target:
+                diagnosis['verdict'] = 'ENDPOINT_SUSPECTED'
+                diagnosis['note'] = '库内无已入库成功日（或即目标日）——疑似端点异常，低频退避探测'
+                return diagnosis
+            try:
+                self.cnindex_source.fetch_catalog(last_ok)
+                diagnosis['last_ok_status'] = 200
+                diagnosis['verdict'] = 'NOT_PUBLISHED'
+                diagnosis['note'] = f'存档成功日 {last_ok} 可达 200 而目标日 404——目标日尚未发布'
+            except CnindexNotPublishedError:
+                diagnosis['last_ok_status'] = 404
+                diagnosis['verdict'] = 'ENDPOINT_SUSPECTED'
+                diagnosis['note'] = (f'存档成功日 {last_ok} 亦 404——疑似目录路径/端点变更，'
+                                     '低频退避探测并需结合国证官方页面入口核查')
+        except Exception as de:
+            diagnosis['note'] = f'诊断执行异常: {de}'
+        return diagnosis
 
     def _sw_apply_all_classification(self, rows, dry_run: bool,
                                      stats: Dict[str, Any]) -> None:

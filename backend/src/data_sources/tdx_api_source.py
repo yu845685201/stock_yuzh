@@ -50,6 +50,19 @@ class TdxApiUnavailableError(RuntimeError):
         self.err_type = err_type
 
 
+class TdxEmptyQfqError(TdxApiUnavailableError):
+    """同花顺前复权源端空记录（2026-12-08 采集优化 v1.2 §4.6.2-4，闭合 F7）。
+
+    中间件返回结构化 ``err_code=THS_QFQ_EMPTY``（code=-2）时抛出——这是
+    **确定性业务空态**而非中间件故障：不受 allow_empty/strict_mode 回退开关影响
+    （静默吞成 None 会把空态伪装成"查询成功但为空"，污染三级成交判定）。
+    调用方（kline_day_pipeline）据此走 qfq 全空三级分类，绝不做错误文本正则。
+    """
+
+    def __init__(self, message: str = '同花顺前复权源端空记录'):
+        super().__init__(message, err_type='biz')
+
+
 _STRICT_MODE_CACHE: Optional[bool] = None
 
 
@@ -94,6 +107,9 @@ class TdxApiSource(DataSourceBase):
         self._bypass_proxy = urlparse(self.base_url).hostname in _LOCAL_HOSTS
         # 中间件增强路径开关（V3.0 M-C）：true 时尾部/全量请求走 /api/kline-qfq、/api/kline-recent 新接口
         self.use_enhanced_api = bool(config.get('use_enhanced_api', False))
+        # v1.2 §4.6.2-4：最近一次响应的 cache_meta（stale 陈旧缓存保护快照标注）
+        self.last_resp_cache_meta: Optional[Dict[str, Any]] = None
+        self.last_qfq_stale_cache: bool = False
 
         rate_limit_config = config.get('rate_limit', {})
         if rate_limit_config.get('enabled', True):
@@ -184,12 +200,26 @@ class TdxApiSource(DataSourceBase):
             return None
 
         if isinstance(data, dict) and data.get('code') not in (0, None):
-            # 中间件业务层错误（code=-1）
+            # v1.2 §4.6.2-4（闭合 F7）：结构化空态优先分流——err_code=THS_QFQ_EMPTY
+            # （code=-2）抛 TdxEmptyQfqError（确定性业务空态，不受回退开关影响，
+            # 静默吞成 None 会污染三级成交判定）；其余为中间件业务层错误（code=-1）
+            if data.get('err_code') == 'THS_QFQ_EMPTY':
+                logger.warning(f"Tdx API源端空前复权: {url} params={params}")
+                raise TdxEmptyQfqError()
             message = data.get('message')
             logger.warning(f"Tdx API业务错误: {url} params={params} message={message}")
             if not allow_empty and _tdx_strict_mode():
                 raise TdxApiUnavailableError(f'{url} 业务错误: {message}', err_type='biz')
             return None
+
+        # v1.2 §4.6.2-4：记录响应 cache_meta（stale=true 表示陈旧缓存保护快照——
+        # 客户端不得把旧缓存当作目标日新增前复权行）
+        self.last_resp_cache_meta = None
+        if isinstance(data, dict):
+            for _meta_holder in (data, data.get('data'), data.get('result')):
+                if isinstance(_meta_holder, dict) and _meta_holder.get('cache_meta'):
+                    self.last_resp_cache_meta = _meta_holder['cache_meta']
+                    break
 
         if isinstance(data, dict):
             if 'data' in data:
@@ -224,7 +254,16 @@ class TdxApiSource(DataSourceBase):
             data = self._request('/api/kline-qfq', params, allow_empty=False)
         else:
             data = self._request('/api/kline', {'code': code, 'type': 'day'}, allow_empty=False)
-        return data if isinstance(data, list) else []
+        rows = data if isinstance(data, list) else []
+        # v1.2 §4.6.2-4：陈旧缓存保护快照显式标注——stale=true 的返回是缓存降级
+        # 服务（源端空态/截短拒绝重建），不得当作目标日新增前复权行
+        meta = self.last_resp_cache_meta or {}
+        self.last_qfq_stale_cache = bool(meta.get('stale'))
+        if self.last_qfq_stale_cache:
+            logger.warning(
+                f"[qfq] {code} 返回陈旧缓存保护快照（stale=true, anchor={meta.get('anchor_date')}）——"
+                "不记作目标日前复权同步成功")
+        return rows
 
     def get_kline_raw_full(self, code: str) -> List[Dict[str, Any]]:
         """原始（不复权）日K全量（/api/kline-all type=day，含真实 amount）"""

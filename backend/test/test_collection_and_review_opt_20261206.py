@@ -228,6 +228,7 @@ def test_ut03_news_catchup_and_unclosed_gap(monkeypatch):
     mgr.page_size = 2
 
     cursor_store = {('sina_7x24', 'news_telegraph'): '999999'}
+    gap_store: list = []
 
     class _FakeDB:
         def get_cursor(self, src, key):
@@ -237,6 +238,50 @@ def test_ut03_news_catchup_and_unclosed_gap(monkeypatch):
             cursor_store[(src, key)] = val
 
         def upsert_news_telegraph(self, rows):
+            return len(rows)
+
+        # ---- v1.2 §4.2：sync_news_gap 独立表桩（废除 195 字符游标存储） ----
+        def ensure_news_gap_table(self):
+            return None
+
+        def get_connection(self):
+            import contextlib
+
+            class _FakeConn:
+                def commit(self):
+                    return None
+
+                def rollback(self):
+                    return None
+
+            @contextlib.contextmanager
+            def _cm():
+                yield _FakeConn()
+            return _cm()
+
+        def register_news_gap_tx(self, conn, source_name, from_exclusive,
+                                 to_exclusive, job_id=None):
+            gap_store.append({'source_name': source_name,
+                              'from_exclusive': from_exclusive,
+                              'to_exclusive': to_exclusive})
+            return len(gap_store)
+
+        def list_news_gaps(self, source_name, statuses=('OPEN', 'RECOVERING')):
+            return []
+
+        def news_gap_summary(self, source_name):
+            return {'OPEN': {'count': len(gap_store),
+                             'min_from': min((g['from_exclusive'] for g in gap_store), default=None),
+                             'max_to': max((g['to_exclusive'] for g in gap_store), default=None)}} \
+                if gap_store else {}
+
+        def update_news_gap_progress(self, *a, **k):
+            return None
+
+        def mark_news_gap(self, *a, **k):
+            return None
+
+        def upsert_news_telegraph_tx(self, conn, rows):
             return len(rows)
 
     class _FakeCollector:
@@ -259,10 +304,11 @@ def test_ut03_news_catchup_and_unclosed_gap(monkeypatch):
     assert res['stats']['caught_up'] is False
     assert res.get('partial') is True
     assert res['success'] is False
-    raw_gaps = cursor_store.get(('sina_7x24', 'news_telegraph_gaps'))
-    assert raw_gaps is not None
-    gaps = json.loads(raw_gaps)
-    assert len(gaps) == 1 and gaps[0]['from_exclusive'] == 999999
+    # v1.2 §4.2：断档登记到独立表 sync_news_gap（不再写 195 字符游标）
+    assert len(gap_store) == 1
+    assert gap_store[0]['from_exclusive'] == 999999
+    assert gap_store[0]['to_exclusive'] == res['stats']['gap_unclosed']['to_exclusive']
+    assert cursor_store.get(('sina_7x24', 'news_telegraph_gaps')) is None
 
 
 # ===================================================================== UT-04

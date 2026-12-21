@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """上证指数剥离科创板（路线 B）单元测试：
 1. 派许链式合成数学准确性：流通市值静态权重、停牌保留分母、现金分红除息自然回落 vs 送转拆股保护、
-   新股 365d/90d 快速入指、剔除 ST、5min 截面高低价 vs 实体包络降级；
+   新股 365d/90d 快速入指、剔除 ST、日 K 开收盘高低范围；
 2. 分析链前置节点（pre_nodes）：配置解析与强校验、ChainEngine 执行顺序与失败降级；
 3. 双轨对比引擎（sse_split）：四态判读、同日对齐门控、位置背离提示、权重拉动 Top3；
 4. 报告渲染、Digest 双线对比 SVG、情景双开盘缺口、F1 巡检排除 99xxxx 衍生指数。
@@ -20,6 +20,7 @@ from src.review.sections import market_env, tomorrow_plan, yesterday_review
 from src.review.sse_split import build_sse_split_comparison, compute_mainboard_contributions
 from src.sync.derived_index_manager import (
     DEFAULT_SSE_EX_STAR_SPEC,
+    SseExStarIndexBuilder,
     _pick_single_day_price_return,
     compute_sse_ex_star_series,
 )
@@ -142,29 +143,51 @@ class TestRouteBMath:
         )
         assert r_split == pytest.approx(0.02, abs=1e-6)
 
-    def test_5min_cross_section_hl_synthesis(self):
+    def test_daily_kline_high_low_use_open_close_envelope(self):
+        """只使用日 K 计算，最高最低分别为合成开盘和收盘中的较大、较小值。"""
         df = _make_base_kline_rows()
         meta = {
             'sh.600001': {'list_date': '20100101', 'delist_date': None, 'stock_name': 'A'},
             'sh.601001': {'list_date': '20100101', 'delist_date': None, 'stock_name': 'B'},
         }
-        # 5min 截面：10:00 两股同时冲高（A +10%, B +4% → 指数 +5.5% = 3165）；14:00 跳水（A -4%, B -4% → 2880）
-        m5 = pd.DataFrame([
-            {'ts_code': 'sh.600001', 'trade_date': '20261125', 'trade_time': '1000', 'close': 11.0},
-            {'ts_code': 'sh.601001', 'trade_date': '20261125', 'trade_time': '1000', 'close': 20.8},
-            {'ts_code': 'sh.600001', 'trade_date': '20261125', 'trade_time': '1400', 'close': 9.6},
-            {'ts_code': 'sh.601001', 'trade_date': '20261125', 'trade_time': '1400', 'close': 19.2},
-        ])
         rows, attrs = compute_sse_ex_star_series(
-            ['20261125'], 3000.0, meta, df, min5_df=m5,
+            ['20261125'], 3000.0, meta, df,
             spec={**DEFAULT_SSE_EX_STAR_SPEC, 'min_valid_stocks': 1},
             seed_trade_days=['20261124'], return_attributions=True,
         )
-        assert attrs['20261125']['hl_mode'] == '5min_cross_section'
-        assert rows[0]['high'] == pytest.approx(3165.0, abs=1e-2)
-        assert rows[0]['low'] == pytest.approx(2880.0, abs=1e-2)
-        assert rows[0]['low'] <= min(rows[0]['open'], rows[0]['close'])
-        assert rows[0]['high'] >= max(rows[0]['open'], rows[0]['close'])
+        assert attrs['20261125']['hl_mode'] == 'oc_envelope'
+        assert rows[0]['open'] == pytest.approx(3015.0)
+        assert rows[0]['close'] == pytest.approx(3030.0)
+        assert rows[0]['high'] == pytest.approx(3030.0)
+        assert rows[0]['low'] == pytest.approx(3015.0)
+
+    def test_builder_runs_without_five_minute_data(self, monkeypatch):
+        """单日计算只访问日 K 输入，数据库无分钟线表也能输出指数。"""
+        class DailyOnlyDb:
+            def ensure_review_tables(self):
+                pass
+
+            def execute_query(self, *args, **kwargs):
+                pytest.fail('日 K 构造过程不应额外查询分钟线表')
+
+        builder = object.__new__(SseExStarIndexBuilder)
+        builder.spec = {**DEFAULT_SSE_EX_STAR_SPEC, 'min_valid_stocks': 1}
+        builder.db = DailyOnlyDb()
+        meta = {
+            'sh.600001': {'list_date': '20100101', 'delist_date': None, 'stock_name': 'A'},
+            'sh.601001': {'list_date': '20100101', 'delist_date': None, 'stock_name': 'B'},
+        }
+        monkeypatch.setattr(builder, '_next_trading_day', lambda day: '20200722')
+        monkeypatch.setattr(builder, '_fetch_trade_days', lambda start, end: ['20261125'])
+        monkeypatch.setattr(builder, '_resolve_anchor_close', lambda day, rows: ('20261124', 3000.0))
+        monkeypatch.setattr(builder, '_fetch_prev_trade_days', lambda day, n: ['20261124'])
+        monkeypatch.setattr(builder, '_load_sh_main_stock_meta', lambda: meta)
+        monkeypatch.setattr(builder, '_load_sh_main_kline', lambda start, end: _make_base_kline_rows())
+        monkeypatch.setattr(builder, '_load_sh_main_fundamentals', lambda end: {})
+        result = builder.execute(start_date='20261125', end_date='20261125', dry_run=True)
+        assert result['success'], result['errors']
+        assert result['stats']['calc_rows'] == 1
+        assert result['stats']['last_close'] == pytest.approx(3030.0)
 
     def test_new_stock_buffer_365d(self):
         df = _make_base_kline_rows()

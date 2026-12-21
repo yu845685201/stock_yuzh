@@ -1280,7 +1280,9 @@ def sync_review_pending(ctx, max_tasks, lease_seconds, owner):
     from src.sync.review_sync_orchestrator import (
         ReviewSyncOrchestrator, SOURCE_LABELS, KLINE_SOURCE)
     from src.sync.source_expectations import DATASET_REGISTRY
-    from src.database.dao_collection_retry import domain_for_source
+    from src.database.dao_collection_retry import (
+        domain_for_source, SETTLE_DONE, SETTLE_TRANSIENT_ERROR,
+        SETTLE_NO_PROGRESS)
     from src.data_sources.domain_gate import domain_for_host
     from src.sync.collection_contracts import (
         entry_to_partition_result, new_id, RunMode)
@@ -1311,11 +1313,12 @@ def sync_review_pending(ctx, max_tasks, lease_seconds, owner):
         detail = ''
         if dataset == KLINE_SOURCE or dataset not in orchestrator._build_runners(target):
             # 日K伪源不走补采领取器（由 sync-kline-day / sync-review-all 处理）
-            orchestrator.db.complete_retry(
-                task['retry_id'], task['lease_token'], success=False,
-                error='runner 未注册（该源不通过补采领取器执行）')
+            outcome = orchestrator.settle_claimed_task(
+                task, SETTLE_TRANSIENT_ERROR,
+                error='runner 未注册（该源不通过补采领取器执行）',
+                delay_seconds=3600)
             fail_n += 1
-            details.append(f"✗ {label}@{target}: runner 未注册")
+            details.append(f"✗ {label}@{target}: runner 未注册（{outcome}）")
             continue
         # SCOPE_RETRY 子项缺口（限流方案 20261120 §4.3）：只补缺失范围，不整源重跑
         if (task.get('action') or 'SOURCE_RETRY') == 'SCOPE_RETRY':
@@ -1332,17 +1335,17 @@ def sync_review_pending(ctx, max_tasks, lease_seconds, owner):
                 else:
                     raise ValueError(f'未知 SCOPE_RETRY 分发: {dataset} keys={list(scope)}')
             except Exception as e:
-                outcome = orchestrator.db.complete_retry(
-                    task['retry_id'], task['lease_token'], success=False,
+                outcome = orchestrator.settle_claimed_task(
+                    task, SETTLE_TRANSIENT_ERROR,
                     error=f'子项补采异常: {e}'[:500])
                 fail_n += 1
                 details.append(f"✗ {label}@{target}: 子项补采异常 {e}（{outcome}）")
                 continue
             blocked = bool(isinstance(r, dict) and r.get('blocked'))
             if blocked:
-                outcome = orchestrator.db.complete_retry(
-                    task['retry_id'], task['lease_token'], success=False,
-                    error='子项补采风控急停', requeue_delay_seconds=cooldown)
+                outcome = orchestrator.settle_claimed_task(
+                    task, SETTLE_TRANSIENT_ERROR,
+                    error='子项补采风控急停', delay_seconds=cooldown)
                 # 域冷却再登记（与整源补采同语义；cooldown_active 拦回不延长）
                 if (r or {}).get('blocked_kind') != 'cooldown_active':
                     host = (r or {}).get('blocked_host')
@@ -1360,16 +1363,17 @@ def sync_review_pending(ctx, max_tasks, lease_seconds, owner):
                                f"{cooldown}s 后可再试）")
                 continue
             if r.get('success'):
-                outcome = orchestrator.db.complete_retry(
-                    task['retry_id'], task['lease_token'], success=True)
+                # v1.2 §4.1.2：子项补采成功也须按租约校验收口销账
+                # （enhance_only 私自销账已移除；此处单事务 verify+DONE）
+                outcome = orchestrator.settle_claimed_task(task, SETTLE_DONE)
                 ok_n += 1
                 s = r.get('stats') or {}
                 details.append(f"✓ {label}@{target}: 子项补采完成 "
-                               f"（recovered={s.get('recovered', s.get('rows', '?'))}）")
+                               f"（recovered={s.get('recovered', s.get('rows', '?'))}，{outcome}）")
             else:
                 errs = '; '.join((r.get('errors') or [])[:2]) or '未成功'
-                outcome = orchestrator.db.complete_retry(
-                    task['retry_id'], task['lease_token'], success=False, error=errs[:500])
+                outcome = orchestrator.settle_claimed_task(
+                    task, SETTLE_TRANSIENT_ERROR, error=errs[:500])
                 fail_n += 1
                 details.append(f"✗ {label}@{target}: 子项补采未成功（{errs[:120]}，{outcome}）")
             continue
@@ -1395,27 +1399,25 @@ def sync_review_pending(ctx, max_tasks, lease_seconds, owner):
         except Exception:
             p_status = None
         if p_status in ('COMPLETE', 'CONFIRMED_EMPTY'):
-            orchestrator.db.complete_retry(
-                task['retry_id'], task['lease_token'], success=True)
+            outcome = orchestrator.settle_claimed_task(task, SETTLE_DONE)
             ok_n += 1
-            details.append(f"✓ {label}@{target}: 分区已验收（{p_status}），跳过重跑")
+            details.append(f"✓ {label}@{target}: 分区已验收（{p_status}），跳过重跑（{outcome}）")
             continue
         runner = orchestrator._build_runners(target)[dataset]
         try:
             src_result = runner(False)
         except Exception as e:
-            outcome = orchestrator.db.complete_retry(
-                task['retry_id'], task['lease_token'], success=False, error=str(e)[:500])
+            outcome = orchestrator.settle_claimed_task(
+                task, SETTLE_TRANSIENT_ERROR, error=str(e)[:500])
             fail_n += 1
             details.append(f"✗ {label}@{target}: 异常 {e}（{outcome}）")
             continue
         blocked = bool(isinstance(src_result, dict) and src_result.get('blocked'))
-        success = bool(isinstance(src_result, dict) and src_result.get('success'))
         if blocked:
             # 再遇风控：requeue（冷却后可再试）+ 域冷却登记（交易所域）
-            outcome = orchestrator.db.complete_retry(
-                task['retry_id'], task['lease_token'], success=False,
-                error='补采时风控急停', requeue_delay_seconds=cooldown)
+            outcome = orchestrator.settle_claimed_task(
+                task, SETTLE_TRANSIENT_ERROR,
+                error='补采时风控急停', delay_seconds=cooldown)
             now = datetime.now(timezone.utc)
             domain = domain_for_source(dataset)
             if domain:
@@ -1427,58 +1429,55 @@ def sync_review_pending(ctx, max_tasks, lease_seconds, owner):
             fail_n += 1
             details.append(f"⚠ {label}@{target}: 补采时风控急停（{outcome}，{cooldown}s 后可再试）")
             continue
-        if success:
-            # 成功以目标分区已提交并验收为准：每次尝试独立作业号（parent_job_id 关联）
-            spec = DATASET_REGISTRY.get(dataset)
-            market = spec.market if spec else 'CN'
-            exchange = spec.exchanges[0] if (spec and len(spec.exchanges) == 1) else None
-            # 盘后采集数据源整合详细技术方案 V1.0 §2.1：队列领到的 target_date 已是
-            # 注册时解析好的业务日（两融 T-1 偏移在登记时已套用）——补采执行不得对
-            # 显式业务日再次套用 expected_partition 偏移（原实现会让两融回看到 T-2）
-            expected_date = target
-            entry = {'source': dataset, 'label': label, 'status': '成功',
-                     'rows': (src_result.get('stats') or {}).get('rows')
-                             or (src_result.get('stats') or {}).get('records') or 0,
-                     'duration': 0.0, 'detail': ''}
-            orchestrator._fill_entry(entry, src_result)
-            job_id = new_id()
-            pr = entry_to_partition_result(
-                entry, dataset=dataset, market=market, target_date=expected_date,
-                source=(spec.source if spec else dataset), exchange=exchange)
-            pr.job_id = job_id
-            try:
-                with orchestrator.db.get_connection() as conn:
-                    orchestrator.db.create_job_tx(
-                        conn, job_id, target, RunMode.BACKFILL.value,
-                        parent_job_id=task.get('parent_job_id'),
-                        requested_sources=[dataset])
-                    orchestrator.db.upsert_partition_tx(conn, pr.to_row(job_id))
-                    job_status = 'FAILED' if entry['status'] != '成功' else (
-                        'SUCCEEDED' if (entry.get('rows') or 0) > 0 else 'PARTIAL')
-                    orchestrator.db.finish_job_tx(conn, job_id, job_status)
-                    conn.commit()
-            except Exception as e:
-                orchestrator.db.complete_retry(
-                    task['retry_id'], task['lease_token'], success=False,
-                    error=f'分区验收交接失败: {e}'[:500])
-                fail_n += 1
-                details.append(f"✗ {label}@{target}: 分区交接失败 {e}")
-                continue
-            outcome = orchestrator.db.complete_retry(
-                task['retry_id'], task['lease_token'], success=True)
-            if outcome == 'DONE':
-                ok_n += 1
-                details.append(f"✓ {label}@{target}: 补采完成（行数 {entry.get('rows')}，"
-                               f"job {job_id[:8]}）")
-            else:
-                fail_n += 1
-                details.append(f"✗ {label}@{target}: 已执行但 token 失效（{outcome}）")
-        else:
-            errs = '; '.join((src_result.get('errors') or [])[:2]) or '未成功'
-            outcome = orchestrator.db.complete_retry(
-                task['retry_id'], task['lease_token'], success=False, error=errs[:500])
+        # v1.2 §4.1.2/F2（闭合 review_sync_cli 跑后未拦截即销账 + 漏发指针两缺陷）：
+        # _fill_entry 二次状态拦截（数据日滞后/部分完成 → '待补'）后统一走
+        # finalize_source_run 单事务收尾——先验租约 → advisory lock → 记账 →
+        # 仅达标发布合格指针 → 四分法销账 → 单次 commit。
+        spec = DATASET_REGISTRY.get(dataset)
+        market = spec.market if spec else 'CN'
+        exchange = spec.exchanges[0] if (spec and len(spec.exchanges) == 1) else None
+        # 盘后采集数据源整合详细技术方案 V1.0 §2.1：队列领到的 target_date 已是
+        # 注册时解析好的业务日（两融 T-1 偏移在登记时已套用）——补采执行不得对
+        # 显式业务日再次套用 expected_partition 偏移（原实现会让两融回看到 T-2）
+        expected_date = target
+        entry = {'source': dataset, 'label': label, 'status': '成功',
+                 'rows': (src_result.get('stats') or {}).get('rows')
+                         or (src_result.get('stats') or {}).get('records') or 0,
+                 'duration': 0.0, 'detail': ''}
+        orchestrator._fill_entry(entry, src_result)
+        try:
+            outcome = orchestrator.finalize_source_run(
+                task, entry, dataset=dataset, market=market,
+                exchange=exchange, expected_date=expected_date,
+                error=('; '.join((src_result.get('errors') or [])[:2])
+                       or entry.get('detail') or None) if entry.get('status') != '成功'
+                else None)
+        except Exception as e:
+            outcome = orchestrator.settle_claimed_task(
+                task, SETTLE_TRANSIENT_ERROR, error=f'收尾事务失败: {e}'[:500])
             fail_n += 1
-            details.append(f"✗ {label}@{target}: 补采未成功（{errs[:120]}，{outcome}）")
+            details.append(f"✗ {label}@{target}: 收尾事务失败 {e}（{outcome}）")
+            continue
+        fin = getattr(orchestrator, '_last_finalize', {}) or {}
+        if outcome == 'DONE':
+            ok_n += 1
+            pointer_note = ''
+            if fin.get('status') not in ('COMPLETE', 'CONFIRMED_EMPTY'):
+                pointer_note = '（未达标不发指针）'
+            details.append(f"✓ {label}@{target}: 补采完成（状态 {fin.get('status')}，"
+                           f"行数 {entry.get('rows')}，job {fin.get('job_id', '')[:8]}）"
+                           f"{pointer_note}")
+        elif outcome == 'STALE':
+            fail_n += 1
+            details.append(f"✗ {label}@{target}: 租约失效（STALE），本轮结果整批丢弃")
+        elif outcome == 'FAILED_MAX':
+            fail_n += 1
+            details.append(f"✗ {label}@{target}: 补采未达标且超重试上限"
+                           f"（状态 {entry.get('status')}，保留缺口人工处理）")
+        else:
+            fail_n += 1
+            details.append(f"✗ {label}@{target}: 补采未达标（状态 {entry.get('status')}，"
+                           f"{outcome} 续排）")
 
     click.echo("")
     for d in details:
